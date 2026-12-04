@@ -13,7 +13,10 @@ public class RivenlightProject : ModuleRules
 			"Engine",
 			"InputCore",
 			"EnhancedInput",
-			"AIModule"
+			"AIModule",
+			"UMG",
+			"Slate",
+			"SlateCore"
 		});
 	}
 }

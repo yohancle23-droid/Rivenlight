@@ -77,13 +77,47 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Player Attack", meta = (DisplayName = "Get Attack Power"))
 	float GetAttackPower() const { return CurrentPower; }
 
-	// 보스에게 줄 데미지 = 기본 데미지(표) x 위력 배율(표). Take Damage의 Damage Amount에 꽂는다
+	// 보스에게 줄 데미지 = 기본 데미지(표) x 위력 배율(표), 치명타면 x 치명타 배수. Take Damage의 Damage Amount에 꽂는다
 	UFUNCTION(BlueprintPure, Category = "Player Attack", meta = (DisplayName = "Get Attack Damage"))
 	float GetAttackDamage() const;
+
+	// 히트박스 부품 이름 (BP 컴포넌트 패널의 이름). 히트박스가 켜지는 순간마다 "이번 구간에 맞힌 대상" 목록을 비운다
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player Attack|Hit")
+	FName HitboxComponentName = TEXT("Hitbox");
+
+	// 같은 대상을 다시 맞힐 수 있게 되는 최소 간격 (초). 히트박스 켜짐을 못 읽을 때를 대비한 보조 규칙
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player Attack|Hit")
+	float SameTargetRehitSeconds = 0.25f;
+
+	// 히트박스가 무언가에 겹쳤을 때 부른다. 이번 공격 구간에서 이 대상을 처음 맞힌 거면 true, 이미 맞힌 대상이면 false.
+	// Branch 조건에 꽂아서 true일 때만 Take Damage를 부른다
+	UFUNCTION(BlueprintCallable, Category = "Player Attack", meta = (DisplayName = "Try Register Hit"))
+	bool TryRegisterHit(AActor* OtherActor, UPrimitiveComponent* OtherComp);
 
 	// 지금 강공격 중인가
 	UFUNCTION(BlueprintPure, Category = "Player Attack")
 	bool IsHeavyAttack() const { return bCurrentIsHeavy; }
+
+	// ---- 치명타 + 데미지 숫자 (T-27) ----
+	// Try Register Hit가 true를 돌려줄 때 치명타를 굴리고, Get Attack Damage가 그 결과(치명타면 배수 적용)를 돌려준다.
+	// 확률: 갑옷 파괴 노출 중 = DT_System BREAK_CRIT_CHANCE(%), 평소 = PLAYER_CRIT_CHANCE(%). 배수 = PLAYER_CRIT_MULT
+	// 노출 시간 = 보스의 갑옷 변수가 켜진 순간부터 BREAK_EXPOSURE_SECONDS 동안 (보스 BP와 같은 줄을 읽는다)
+
+	// 보스 블루프린트에서 "갑옷이 깨졌다"를 담는 bool 변수 이름
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player Attack|Critical")
+	FName ArmorBrokenVariableName = TEXT("bArmorBroken");
+
+	// 보스 블루프린트에서 "받는 피해 배수"를 담는 변수 이름. 데미지 숫자를 실제로 들어간 값으로 보여 주려고 읽는다
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player Attack|Critical")
+	FName DamageTakenMultVariableName = TEXT("DefenseMult");
+
+	// 맞힌 자리에 데미지 숫자 띄우기
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player Attack|Critical")
+	bool bShowDamageNumbers = true;
+
+	// 마지막으로 맞힌 타격이 치명타였나
+	UFUNCTION(BlueprintPure, Category = "Player Attack")
+	bool WasLastHitCritical() const { return bLastHitCritical; }
 
 	UFUNCTION(BlueprintCallable, Category = "Player Attack")
 	bool StartLightAttack();
@@ -93,8 +127,33 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 private:
+	// 이번 공격 구간에 이미 맞힌 대상과 마지막으로 맞힌 시각
+	TMap<TWeakObjectPtr<AActor>, double> HitThisWindow;
+	TWeakObjectPtr<UPrimitiveComponent> HitboxComp;
+	bool bHitboxWasOn = false;
+	int32 WindowIndex = 0;
+	int32 IgnoredCount = 0;
+
+	UPrimitiveComponent* FindHitbox();
+	bool IsHitboxOn();
+	void StartNewWindow(const TCHAR* Reason);
+
+	// 치명타 (T-27)
+	float PendingDamage = -1.f;      // 이번 타격에 줄 데미지 (Try Register Hit에서 정함)
+	bool bLastHitCritical = false;
+	TMap<TWeakObjectPtr<AActor>, bool> LastArmorBroken;
+	TMap<TWeakObjectPtr<AActor>, double> ExposureEndSeconds;
+	bool bWarnedMissingArmorVar = false;
+
+	float GetBaseDamage() const;
+	void CheckArmorBreak(AActor* Target);
+	bool IsExposed(AActor* Target) const;
+	float ReadDamageTakenMult(AActor* Target) const;
+	FVector GetFloaterLocation(AActor* Target) const;
+
 	float CurrentPower = 1.f;
 	bool bCurrentIsHeavy = false;
 	TWeakObjectPtr<UAnimMontage> PlayingMontage;
