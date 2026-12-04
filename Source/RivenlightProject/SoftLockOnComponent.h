@@ -76,9 +76,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lock On Camera")
 	TObjectPtr<UInputAction> LockOnAction;
 
-	// 락온 중 대상이 이 거리(cm)보다 멀어지면 자동으로 풀린다
+	// 락온 중 대상이 이 거리(cm)보다 멀어지면 자동으로 풀린다. 0이면 거리로는 안 풀린다
+	// (탈리스 리본전은 1대1 아레나라 기본 0: 멀어져도 계속 보스를 본다)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lock On Camera")
-	float BreakDistanceCm = 2500.f;
+	float BreakDistanceCm = 0.f;
+
+	// 카메라 락온을 켤 때 대상을 찾는 거리(cm). 0이면 거리 상관없이 가장 가까운 적
+	// (공격할 때 몸 돌리는 반경 LockOnRadiusCm과 따로. 멀리서도 락온은 켤 수 있게)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lock On Camera")
+	float CameraLockOnRadiusCm = 0.f;
 
 	// 카메라가 대상을 따라가는 빠르기. 클수록 딱 붙는다 (4 = 명조처럼 한 박자 늦게 따라옴, 시험으로 정함)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lock On Camera")
@@ -104,9 +110,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lock On Camera")
 	bool bIgnoreLookInputWhileLocked = true;
 
-	// 대상 머리 위 표시 높이 (대상 중심에서 위로 cm)
+	// 조준점 위치 (대상 중심에서 위로 cm). 명조처럼 몸통 가운데에 띄운다
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lock On Camera")
-	float MarkerHeightCm = 230.f;
+	float MarkerHeightCm = 40.f;
+
+	// 조준점 원 크기. 카메라에서 10m 떨어져 있을 때의 반지름(cm). 거리에 맞춰 늘려서 화면에서는 늘 같은 크기로 보인다
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lock On Camera")
+	float MarkerRadiusAt10m = 22.f;
+
+	// 조준점 원 색 (안쪽 마름모는 흰색)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lock On Camera")
+	FColor MarkerColor = FColor(235, 200, 90);
 
 	// ---------- 확인용 ----------
 
@@ -121,6 +135,14 @@ public:
 	// 최종 남은 각도가 이 값(도) 이하면 "보스를 봄"으로 판정
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Soft Lock On|Debug")
 	float DebugPassAngleDeg = 15.f;
+
+	// 확인용 (Draw Debug 켜져 있을 때만). 적이 한 프레임에 이 거리(cm) 넘게 움직이면
+	// 그 순간의 프레임 시간·몽타주·BT 태스크를 화면과 로그에 남긴다 (보스 순간이동 원인 찾기)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Soft Lock On|Debug")
+	bool bWatchEnemyJumps = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Soft Lock On|Debug")
+	float JumpWatchThresholdCm = 300.f;
 
 	// ---------- 호출용 ----------
 
@@ -178,9 +200,15 @@ private:
 	void TickLockOn(float DeltaTime);
 	void RefreshTickEnabled();
 	bool IsHitMontage(const UAnimMontage* Montage) const;
+	AActor* FindNearestWithin(float RadiusCm) const; // RadiusCm <= 0 이면 거리 제한 없음
 
 	void DebugArrow(const FColor& Color) const;
 	void DebugPrint(const FString& Msg, const FColor& Color) const;
+
+	// 확인용: 적 순간이동 감시
+	TMap<TWeakObjectPtr<AActor>, FVector> LastEnemyLocations;
+	bool ShouldWatchJumps() const { return bDrawDebug && bWatchEnemyJumps; }
+	void TickJumpWatch(float DeltaTime);
 
 	UFUNCTION()
 	void HandlePawnRestarted(APawn* Pawn);

@@ -1,6 +1,8 @@
 #include "SoftLockOnComponent.h"
 
+#include "AIController.h"
 #include "Animation/AnimInstance.h"
+#include "BehaviorTree/BehaviorTreeComponent.h"
 #include "Animation/AnimMontage.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -55,6 +57,7 @@ void USoftLockOnComponent::BeginPlay()
 		Pawn->ReceiveRestartedDelegate.AddUniqueDynamic(this, &USoftLockOnComponent::HandlePawnRestarted);
 	}
 	TryBindInput();
+	RefreshTickEnabled(); // 순간이동 감시가 켜져 있으면 처음부터 틱
 }
 
 void USoftLockOnComponent::HandlePawnRestarted(APawn* Pawn)
@@ -138,6 +141,11 @@ void USoftLockOnComponent::HandleTakeAnyDamage(AActor* DamagedActor, float Damag
 
 AActor* USoftLockOnComponent::FindTarget() const
 {
+	return FindNearestWithin(LockOnRadiusCm);
+}
+
+AActor* USoftLockOnComponent::FindNearestWithin(float RadiusCm) const
+{
 	const AActor* Owner = GetOwner();
 	UWorld* World = GetWorld();
 	if (!Owner || !World)
@@ -147,7 +155,7 @@ AActor* USoftLockOnComponent::FindTarget() const
 
 	const FVector From = Owner->GetActorLocation();
 	AActor* Best = nullptr;
-	float BestDistSq = FMath::Square(LockOnRadiusCm);
+	float BestDistSq = RadiusCm > 0.f ? FMath::Square(RadiusCm) : TNumericLimits<float>::Max();
 
 	for (TActorIterator<APawn> It(World); It; ++It)
 	{
@@ -299,12 +307,12 @@ void USoftLockOnComponent::ToggleLockOn()
 		SetLockedTarget(nullptr, TEXT("키로 해제"));
 		return;
 	}
-	AActor* Target = FindTarget();
+	AActor* Target = FindNearestWithin(CameraLockOnRadiusCm);
 	if (!Target)
 	{
 		if (bDrawDebug)
 		{
-			DebugPrint(TEXT("[락온] 카메라: 반경 안에 대상 없음"), FColor::Orange);
+			DebugPrint(TEXT("[락온] 카메라: 대상 없음"), FColor::Orange);
 		}
 		return;
 	}
@@ -359,7 +367,7 @@ void USoftLockOnComponent::TickLockOn(float DeltaTime)
 		SetLockedTarget(nullptr, TEXT("대상 없음"));
 		return;
 	}
-	if (FVector::Dist2D(Owner->GetActorLocation(), Target->GetActorLocation()) > BreakDistanceCm)
+	if (BreakDistanceCm > 0.f && FVector::Dist2D(Owner->GetActorLocation(), Target->GetActorLocation()) > BreakDistanceCm)
 	{
 		SetLockedTarget(nullptr, TEXT("멀어짐"));
 		return;
@@ -381,34 +389,83 @@ void USoftLockOnComponent::TickLockOn(float DeltaTime)
 	NewRot.Roll = 0.f;
 	Controller->SetControlRotation(NewRot);
 
-	// 대상 머리 위 표시: 카메라를 향한 아래쪽 삼각형 (한 프레임씩 그림)
-	FVector Right = FVector::RightVector;
-	FVector Up = FVector::UpVector;
-	if (APlayerController* PC = Cast<APlayerController>(Controller))
+	// 조준점 (명조식): 대상 몸통 가운데에 금색 원 + 안쪽 흰 마름모. 카메라를 향하게, 한 프레임씩 그림
+	APlayerController* PC = Cast<APlayerController>(Controller);
+	if (!PC || !PC->PlayerCameraManager)
 	{
-		if (PC->PlayerCameraManager)
-		{
-			const FRotator CamRot = PC->PlayerCameraManager->GetCameraRotation();
-			Right = FRotationMatrix(CamRot).GetUnitAxis(EAxis::Y);
-			Up = FRotationMatrix(CamRot).GetUnitAxis(EAxis::Z);
-		}
+		return;
 	}
+	const FVector CamLoc = PC->PlayerCameraManager->GetCameraLocation();
+	const FRotator CamRot = PC->PlayerCameraManager->GetCameraRotation();
+	const FVector Right = FRotationMatrix(CamRot).GetUnitAxis(EAxis::Y);
+	const FVector Up = FRotationMatrix(CamRot).GetUnitAxis(EAxis::Z);
+
 	const FVector M = Target->GetActorLocation() + FVector(0.f, 0.f, MarkerHeightCm);
-	const float S = 25.f;
-	const FVector A = M + Up * S - Right * S;
-	const FVector B = M + Up * S + Right * S;
-	const FVector C = M - Up * S;
+	// 거리에 비례해 키워서 화면에서는 늘 같은 크기로 보이게
+	const float Scale = FMath::Max(FVector::Dist(CamLoc, M), 100.f) / 1000.f;
+	const float R = MarkerRadiusAt10m * Scale;
+
 	UWorld* World = GetWorld();
-	DrawDebugLine(World, A, B, FColor::Red, false, -1.f, SDPG_Foreground, 4.f);
-	DrawDebugLine(World, B, C, FColor::Red, false, -1.f, SDPG_Foreground, 4.f);
-	DrawDebugLine(World, C, A, FColor::Red, false, -1.f, SDPG_Foreground, 4.f);
+	DrawDebugCircle(World, M, R, 40, MarkerColor, false, -1.f, SDPG_Foreground, 1.5f * Scale, Right, Up, false);
+
+	// 안쪽 흰 점: 화면 픽셀 크기로 고정되어 거리와 상관없이 같은 크기, 항상 맨 앞에 그려짐
+	// (처음엔 얇은 상자 마름모로 그렸는데 3픽셀 정도로 작고 보스 몸에 가려져 안 보였음)
+	DrawDebugPoint(World, M, 7.f, FColor::White, false, -1.f, SDPG_Foreground);
 }
 
 // ===================== 공통 =====================
 
 void USoftLockOnComponent::RefreshTickEnabled()
 {
-	SetComponentTickEnabled(TurnTarget.IsValid() || LockedTarget.IsValid());
+	SetComponentTickEnabled(TurnTarget.IsValid() || LockedTarget.IsValid() || ShouldWatchJumps());
+}
+
+void USoftLockOnComponent::TickJumpWatch(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	for (TActorIterator<APawn> It(World); It; ++It)
+	{
+		APawn* Pawn = *It;
+		if (!IsValid(Pawn) || Pawn == GetOwner() || Pawn->IsPlayerControlled())
+		{
+			continue;
+		}
+		const FVector Now = Pawn->GetActorLocation();
+		if (const FVector* Prev = LastEnemyLocations.Find(Pawn))
+		{
+			const float Moved = FVector::Dist(*Prev, Now);
+			if (Moved > JumpWatchThresholdCm)
+			{
+				// 그 순간 재생 중인 몽타주와 위치(초)
+				FString MontageInfo = TEXT("없음");
+				if (const ACharacter* Character = Cast<ACharacter>(Pawn))
+				{
+					if (UAnimMontage* Montage = Character->GetCurrentMontage())
+					{
+						const UAnimInstance* Anim = Character->GetMesh() ? Character->GetMesh()->GetAnimInstance() : nullptr;
+						MontageInfo = FString::Printf(TEXT("%s(%.2f초)"), *Montage->GetName(), Anim ? Anim->Montage_GetPosition(Montage) : -1.f);
+					}
+				}
+				// 그 순간 실행 중인 BT 태스크
+				FString TaskInfo = TEXT("모름");
+				if (const AAIController* AIC = Cast<AAIController>(Pawn->GetController()))
+				{
+					if (const UBehaviorTreeComponent* BT = Cast<UBehaviorTreeComponent>(AIC->GetBrainComponent()))
+					{
+						TaskInfo = BT->DescribeActiveTasks();
+					}
+				}
+				const float ToPlayer = GetOwner() ? FVector::Dist2D(Now, GetOwner()->GetActorLocation()) : -1.f;
+				DebugPrint(FString::Printf(TEXT("[순간이동 감시] %s 한 프레임에 %.0fcm 이동  프레임시간=%.3f초  몽타주=%s  BT=%s  이동 후 플레이어까지 %.0fcm"),
+					*Pawn->GetName(), Moved, DeltaTime, *MontageInfo, *TaskInfo, ToPlayer), FColor::Magenta);
+			}
+		}
+		LastEnemyLocations.Add(Pawn, Now);
+	}
 }
 
 void USoftLockOnComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -422,6 +479,10 @@ void USoftLockOnComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	if (LockedTarget.IsValid())
 	{
 		TickLockOn(DeltaTime);
+	}
+	if (ShouldWatchJumps())
+	{
+		TickJumpWatch(DeltaTime);
 	}
 	RefreshTickEnabled();
 }
