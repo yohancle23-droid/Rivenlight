@@ -12,6 +12,7 @@ public class RivenlightProject : ModuleRules
 			"CoreUObject",
 			"Engine",
 			"InputCore",
+			"Niagara",
 			"EnhancedInput",
 			"AIModule",
 			"UMG",

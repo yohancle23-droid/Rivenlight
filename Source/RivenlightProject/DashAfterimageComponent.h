@@ -6,6 +6,8 @@
 
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
+class UNiagaraSystem;
+class UNiagaraComponent;
 
 // 플레이어 블루프린트에 붙이는 부품. 대시할 때 지나간 자리에 빛나는 잔상을 남긴다 (T-34).
 //
@@ -77,6 +79,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dash Afterimage|Default")
 	float DefaultLeanOutSeconds = 0.15f;
 
+	// 표(DT_System)에서 값을 읽을 때 붙이는 앞머리. 플레이어 PLAYER_DASH_, 보스 BOSS_DASH_
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dash Afterimage")
+	FString TablePrefix = TEXT("PLAYER_DASH_");
+
+	// 대시하는 동안 몸에서 뒤로 흩날리는 연기 (비워 두면 연기 없음). 보스는 NS_BossDashSmoke (T-38)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dash Afterimage|Smoke")
+	TObjectPtr<UNiagaraSystem> DashSmoke;
+
+	// 이 속도(cm/s) 이상일 때만 연기를 켠다. 표 줄: <앞머리>SMOKE_SPEED
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dash Afterimage|Smoke")
+	float DefaultSmokeSpeed = 2000.f;
+
+	// 연기 뿜는 방향 보정(도). 연기가 앞으로 나가면 180으로. 표 줄: <앞머리>SMOKE_YAW
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dash Afterimage|Smoke")
+	float DefaultSmokeYaw = 0.f;
+
 	// 지금 자세로 잔상 하나를 바로 남긴다 (블루프린트에서 직접 부를 때)
 	UFUNCTION(BlueprintCallable, Category = "Dash Afterimage")
 	void SpawnGhost();
@@ -111,6 +129,14 @@ private:
 	bool bHaveLeanBase = false;
 	float LeanAlpha = 0.f;
 	void UpdateLean(float DeltaTime);
+
+	// 연기
+	TWeakObjectPtr<UNiagaraComponent> SmokeComp;
+	bool bSmokeOn = false;
+	void UpdateSmoke(bool bDashFast, float Speed, const FVector& MoveDelta);
+
+	// TablePrefix + Suffix 줄을 표에서 읽고, 없으면 Default
+	float Tune(const TCHAR* Suffix, float Default) const;
 
 	void UpdateGhosts(double Now);
 	void DestroyAllGhosts();

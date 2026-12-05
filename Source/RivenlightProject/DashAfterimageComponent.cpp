@@ -7,6 +7,9 @@
 #include "GameFramework/Character.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "TableValueLibrary.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -56,6 +59,10 @@ void UDashAfterimageComponent::BeginPlay()
 
 void UDashAfterimageComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (UNiagaraComponent* Smoke = SmokeComp.Get())
+	{
+		Smoke->DestroyComponent();
+	}
 	DestroyAllGhosts();
 	Super::EndPlay(EndPlayReason);
 }
@@ -78,8 +85,10 @@ void UDashAfterimageComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
 	{
 		// 대시는 블루프린트가 Set Actor Location으로 옮겨서 이동 부품의 속도가 0으로 나온다. 그래서 위치 차이로 잰다
 		const float Speed = FVector::Dist2D(Loc, LastLocation) / DeltaTime;
-		const float Threshold = UTableValueLibrary::GetTuning(TEXT("PLAYER_DASH_GHOST_SPEED"), DefaultSpeedThreshold);
+		const float Threshold = Tune(TEXT("GHOST_SPEED"), DefaultSpeedThreshold);
 		const bool bFastNow = Speed >= Threshold && Speed < TeleportSpeed;
+
+		UpdateSmoke(bFastNow, Speed, Loc - LastLocation);
 
 		if (bFastNow)
 		{
@@ -92,7 +101,7 @@ void UDashAfterimageComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
 			}
 			PeakSpeedThisDash = FMath::Max(PeakSpeedThisDash, Speed);
 
-			const float Interval = UTableValueLibrary::GetTuning(TEXT("PLAYER_DASH_GHOST_INTERVAL"), DefaultInterval);
+			const float Interval = Tune(TEXT("GHOST_INTERVAL"), DefaultInterval);
 			if (LastSpawnSeconds < 0.0 || Now - LastSpawnSeconds >= Interval)
 			{
 				SpawnGhost();
@@ -130,8 +139,8 @@ void UDashAfterimageComponent::UpdateLean(float DeltaTime)
 	}
 
 	const float Seconds = Target > LeanAlpha
-		? UTableValueLibrary::GetTuning(TEXT("PLAYER_DASH_LEAN_IN_SECONDS"), DefaultLeanInSeconds)
-		: UTableValueLibrary::GetTuning(TEXT("PLAYER_DASH_LEAN_OUT_SECONDS"), DefaultLeanOutSeconds);
+		? Tune(TEXT("LEAN_IN_SECONDS"), DefaultLeanInSeconds)
+		: Tune(TEXT("LEAN_OUT_SECONDS"), DefaultLeanOutSeconds);
 	LeanAlpha = FMath::FInterpConstantTo(LeanAlpha, Target, DeltaTime, 1.f / FMath::Max(Seconds, 0.01f));
 
 	if (LeanAlpha <= 0.f)
@@ -142,7 +151,7 @@ void UDashAfterimageComponent::UpdateLean(float DeltaTime)
 	}
 
 	// 캐릭터 기준으로 앞(+X)으로 숙인다 = 피치를 아래로. 골반 높이를 축으로 돌려 발이 뒤로 빠지게 한다
-	const float Degrees = UTableValueLibrary::GetTuning(TEXT("PLAYER_DASH_LEAN_DEGREES"), DefaultLeanDegrees);
+	const float Degrees = Tune(TEXT("LEAN_DEGREES"), DefaultLeanDegrees);
 	const float Eased = FMath::InterpEaseOut(0.f, 1.f, LeanAlpha, 2.f);
 	const FQuat Lean = FRotator(-Degrees * Eased, 0.f, 0.f).Quaternion();
 	const FVector Pivot = BaseMeshRelLoc + FVector(0.f, 0.f, LeanPivotHeight);
@@ -193,8 +202,8 @@ void UDashAfterimageComponent::SpawnGhost()
 		return;
 	}
 
-	const float Life = FMath::Max(0.05f, UTableValueLibrary::GetTuning(TEXT("PLAYER_DASH_GHOST_LIFE"), DefaultLife));
-	const float Opacity = FMath::Clamp(UTableValueLibrary::GetTuning(TEXT("PLAYER_DASH_GHOST_OPACITY"), DefaultOpacity), 0.f, 1.f);
+	const float Life = FMath::Max(0.05f, Tune(TEXT("GHOST_LIFE"), DefaultLife));
+	const float Opacity = FMath::Clamp(Tune(TEXT("GHOST_OPACITY"), DefaultOpacity), 0.f, 1.f);
 
 	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GhostMaterial, GhostActor);
 	Mid->SetVectorParameterValue(ColorParam, GhostColor);
@@ -286,4 +295,62 @@ void UDashAfterimageComponent::DestroyAllGhosts()
 		}
 	}
 	Ghosts.Reset();
+}
+
+float UDashAfterimageComponent::Tune(const TCHAR* Suffix, float Default) const
+{
+	return UTableValueLibrary::GetTuning(FName(*(TablePrefix + Suffix)), Default);
+}
+
+void UDashAfterimageComponent::UpdateSmoke(bool bDashFast, float Speed, const FVector& MoveDelta)
+{
+	if (!DashSmoke)
+	{
+		return;
+	}
+
+	const bool bWant = bDashFast && Speed >= Tune(TEXT("SMOKE_SPEED"), DefaultSmokeSpeed);
+	UNiagaraComponent* Smoke = SmokeComp.Get();
+
+	if (bWant)
+	{
+		if (!Smoke)
+		{
+			AActor* Owner = GetOwner();
+			USceneComponent* Root = Owner ? Owner->GetRootComponent() : nullptr;
+			if (!Root)
+			{
+				return;
+			}
+			// 몸 가운데(캡슐 중심)에 붙이고, 방향은 매 틱 이동 반대쪽으로 맞춘다
+			Smoke = UNiagaraFunctionLibrary::SpawnSystemAttached(DashSmoke, Root, NAME_None,
+				FVector::ZeroVector, FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, false, false);
+			if (!Smoke)
+			{
+				return;
+			}
+			Smoke->SetUsingAbsoluteRotation(true);
+			SmokeComp = Smoke;
+		}
+
+		const FVector Dir = MoveDelta.GetSafeNormal2D();
+		if (!Dir.IsNearlyZero())
+		{
+			FRotator Back = (-Dir).Rotation();
+			Back.Yaw += Tune(TEXT("SMOKE_YAW"), DefaultSmokeYaw);
+			Smoke->SetWorldRotation(Back);
+		}
+
+		if (!bSmokeOn)
+		{
+			Smoke->Activate(true);
+			bSmokeOn = true;
+		}
+	}
+	else if (bSmokeOn && Smoke)
+	{
+		// 새로 뿜는 것만 멈추고, 이미 나온 연기는 자연스럽게 사라지게 둔다
+		Smoke->Deactivate();
+		bSmokeOn = false;
+	}
 }
