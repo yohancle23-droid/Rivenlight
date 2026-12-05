@@ -8,6 +8,14 @@
 #include "TimerManager.h"
 #include "UObject/UnrealType.h"
 
+// 화면 디버그 글자 스위치. 콘솔에서 rl.ScreenDebug 1 로 켠다 (기본 꺼짐, 출력 로그에는 항상 남음)
+static bool IsScreenDebugOn()
+{
+	const IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("rl.ScreenDebug"));
+	return V && V->GetBool();
+}
+
+
 DEFINE_LOG_CATEGORY_STATIC(LogCharacterData, Log, All);
 
 UCharacterDataComponent::UCharacterDataComponent()
@@ -163,7 +171,7 @@ bool UCharacterDataComponent::ApplyFromTable(bool bForce)
 		Row->CameraArmLengthCm, bArm ? TEXT("O") : TEXT("X"),
 		Row->MaxHp, bFirst ? (bHp ? TEXT("O") : TEXT("X")) : TEXT("-"));
 	UE_LOG(LogCharacterData, Log, TEXT("%s"), *Msg);
-	if (bShowDebugMessage && GEngine)
+	if (bShowDebugMessage && IsScreenDebugOn() && GEngine)
 	{
 		GEngine->AddOnScreenDebugMessage(-1, 5.f, FColor::Cyan, Msg);
 	}

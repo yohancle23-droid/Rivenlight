@@ -14,6 +14,17 @@
 #include "TableValueLibrary.h"
 #include "TimerManager.h"
 
+// rl.ScreenDebug: 화면 디버그 글자 켜기/끄기 (0 = 끔). 공격·락온·표 확인 글자가 모두 이 값을 따른다
+static TAutoConsoleVariable<bool> CVarRLScreenDebug(TEXT("rl.ScreenDebug"), false, TEXT("Rivenlight 화면 디버그 글자 (0=끔, 1=켬). 출력 로그에는 항상 남음"));
+
+// 화면 디버그 글자 스위치. 콘솔에서 rl.ScreenDebug 1 로 켠다 (기본 꺼짐, 출력 로그에는 항상 남음)
+static bool IsScreenDebugOn()
+{
+	const IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("rl.ScreenDebug"));
+	return V && V->GetBool();
+}
+
+
 UPlayerAttackComponent::UPlayerAttackComponent()
 {
 	// 공격 중에만 켜서 히트박스가 켜지는 순간을 본다
@@ -66,10 +77,45 @@ void UPlayerAttackComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	{
 		StartNewWindow(TEXT("히트박스 켜짐"));
 	}
+
+	const ACharacter* Character = Cast<ACharacter>(GetOwner());
+	const UAnimInstance* Anim = (Character && Character->GetMesh()) ? Character->GetMesh()->GetAnimInstance() : nullptr;
+	UAnimMontage* Montage = PlayingMontage.Get();
+	const float Pos = (Anim && Montage) ? Anim->Montage_GetPosition(Montage) : 0.f;
+
+	// 히트박스가 꺼진 순간을 기억한다 (콤보 다음 타는 이 뒤에 이어진다)
+	if (!bOn && bHitboxWasOn)
+	{
+		bHitboxClosedThisAttack = true;
+		HitboxClosedPos = Pos;
+	}
 	bHitboxWasOn = bOn;
+
+	// 예약된 다음 타로 넘어가기: 히트박스가 꺼지고 PLAYER_LIGHT_COMBO_DELAY만큼 지난 뒤.
+	// 히트박스 노티파이가 없는 몽타주면 길이의 70% 지점에서 넘어간다
+	if (bComboQueued && !bCurrentIsHeavy && IsAttacking() && Montage)
+	{
+		const float Delay = UTableValueLibrary::GetTuning(TEXT("PLAYER_LIGHT_COMBO_DELAY"), 0.05f);
+		const bool bReady = bHitboxClosedThisAttack
+			? Pos >= HitboxClosedPos + Delay
+			: Pos >= Montage->GetPlayLength() * 0.7f;
+		if (bReady)
+		{
+			const int32 Next = LightComboIndex + 1;
+			UE_LOG(LogTemp, Log, TEXT("[콤보] %d타 -> %d타 이어짐 (%.2f초)"), LightComboIndex + 1, Next + 1, Pos);
+			StartAttack(false, Next);
+			return;
+		}
+	}
 
 	if (!IsAttacking())
 	{
+		if (!bCurrentIsHeavy && LightComboIndex > 0)
+		{
+			UE_LOG(LogTemp, Log, TEXT("[콤보] 끝 (%d타까지)"), LightComboIndex + 1);
+		}
+		LightComboIndex = 0;
+		bComboQueued = false;
 		StartNewWindow(TEXT("공격 끝"));
 		SetComponentTickEnabled(false);
 	}
@@ -266,14 +312,75 @@ void UPlayerAttackComponent::StartHeavyAttackFromInput()
 	StartHeavyAttack();
 }
 
+// 약공격 콤보 몇 번째 타를 몽타주의 몇 초 지점부터 틀지 (준비 동작 건너뛰기). DT_System PLAYER_LIGHT_COMBO{1,2,3}_START_TIME
+static float GetLightComboStartTime(int32 Step)
+{
+	const FName Row(*FString::Printf(TEXT("PLAYER_LIGHT_COMBO%d_START_TIME"), Step + 1));
+	return FMath::Max(0.f, UTableValueLibrary::GetTuning(Row, 0.f));
+}
+
+int32 UPlayerAttackComponent::GetLightComboCount() const
+{
+	int32 Count = 0;
+	for (const TObjectPtr<UAnimMontage>& M : LightComboMontages)
+	{
+		if (!M)
+		{
+			break; // 빈 칸이 나오면 거기까지만 콤보
+		}
+		++Count;
+	}
+	return FMath::Max(Count, 1);
+}
+
+UAnimMontage* UPlayerAttackComponent::GetLightMontage(int32 Step) const
+{
+	if (LightComboMontages.IsValidIndex(Step) && LightComboMontages[Step])
+	{
+		return LightComboMontages[Step].Get();
+	}
+	if (Step == 0)
+	{
+		return LightMontage ? LightMontage.Get() : HeavyMontage.Get();
+	}
+	return nullptr;
+}
+
 bool UPlayerAttackComponent::StartLightAttack()
 {
-	return StartAttack(false);
+	if (IsAttacking())
+	{
+		// 약공격 중에 다시 누르면 다음 타를 예약한다 (지금 베기가 끝나 갈 때 이어짐)
+		if (!bCurrentIsHeavy && LightComboIndex + 1 < GetLightComboCount() && !bComboQueued)
+		{
+			const ACharacter* Character = Cast<ACharacter>(GetOwner());
+			const UAnimInstance* Anim = (Character && Character->GetMesh()) ? Character->GetMesh()->GetAnimInstance() : nullptr;
+			const float Pos = Anim ? Anim->Montage_GetPosition(PlayingMontage.Get()) : 0.f;
+			const float OpenAt = UTableValueLibrary::GetTuning(TEXT("PLAYER_LIGHT_COMBO_INPUT_OPEN"), 0.15f);
+			// 시작 위치를 건너뛰었으면 그 지점부터 센다
+			if (Pos - GetLightComboStartTime(LightComboIndex) >= OpenAt)
+			{
+				bComboQueued = true;
+				UE_LOG(LogTemp, Log, TEXT("[콤보] %d타 예약 (%d타 %.2f초에 누름)"), LightComboIndex + 2, LightComboIndex + 1, Pos);
+			}
+		}
+		return false;
+	}
+	LightComboIndex = 0;
+	bComboQueued = false;
+	return StartAttack(false, 0);
 }
 
 bool UPlayerAttackComponent::StartHeavyAttack()
 {
-	return StartAttack(true);
+	// 공격 중에 다시 누른 건 무시한다 (누를 때마다 처음부터 다시 틀어서 산만해지는 것 방지)
+	if (IsAttacking())
+	{
+		return false;
+	}
+	LightComboIndex = 0;
+	bComboQueued = false;
+	return StartAttack(true, 0);
 }
 
 bool UPlayerAttackComponent::IsAttacking() const
@@ -284,7 +391,7 @@ bool UPlayerAttackComponent::IsAttacking() const
 	return Anim && Montage && Anim->Montage_IsPlaying(Montage);
 }
 
-bool UPlayerAttackComponent::StartAttack(bool bHeavy)
+bool UPlayerAttackComponent::StartAttack(bool bHeavy, int32 ComboStep)
 {
 	ACharacter* Character = Cast<ACharacter>(GetOwner());
 	if (!Character)
@@ -292,22 +399,20 @@ bool UPlayerAttackComponent::StartAttack(bool bHeavy)
 		return false;
 	}
 
-	// 공격 중에 다시 누른 건 무시한다 (누를 때마다 처음부터 다시 틀어서 산만해지는 것 방지)
-	if (IsAttacking())
-	{
-		return false;
-	}
-
-	UAnimMontage* Montage = bHeavy ? HeavyMontage.Get() : (LightMontage ? LightMontage.Get() : HeavyMontage.Get());
+	UAnimMontage* Montage = bHeavy ? HeavyMontage.Get() : GetLightMontage(ComboStep);
 	if (!Montage)
 	{
 		DebugPrint(TEXT("[공격] 경고: 몽타주가 비어 있음"), FColor::Red);
 		return false;
 	}
 
+	// 약공격 콤보의 마지막 타(2타 이상일 때)는 마무리 위력
+	const bool bFinisher = !bHeavy && GetLightComboCount() > 1 && ComboStep == GetLightComboCount() - 1;
 	const float Power = bHeavy
 		? UTableValueLibrary::GetTuning(TEXT("PLAYER_HEAVY_POWER"), DefaultHeavyPower)
-		: UTableValueLibrary::GetTuning(TEXT("PLAYER_LIGHT_POWER"), DefaultLightPower);
+		: bFinisher
+			? UTableValueLibrary::GetTuning(TEXT("PLAYER_LIGHT_FINISH_POWER"), DefaultLightFinishPower)
+			: UTableValueLibrary::GetTuning(TEXT("PLAYER_LIGHT_POWER"), DefaultLightPower);
 
 	// 재생 속도도 표에서 읽는다 (1.0 = 원래 속도). 히트박스 노티파이도 같은 비율로 당겨지거나 밀린다
 	float PlayRate = bHeavy
@@ -318,7 +423,10 @@ bool UPlayerAttackComponent::StartAttack(bool bHeavy)
 		PlayRate = 1.f;
 	}
 
-	const float Length = Character->PlayAnimMontage(Montage, PlayRate);
+	// 약공격은 표에 적힌 지점부터 튼다 (앞쪽 준비 동작을 건너뛰어 템포를 당김). 히트박스 노티파이 위치는 그대로라 칼과 판정이 어긋나지 않는다
+	const float StartAt = bHeavy ? 0.f : FMath::Min(GetLightComboStartTime(ComboStep), Montage->GetPlayLength() * 0.9f);
+	UAnimInstance* AnimInst = Character->GetMesh() ? Character->GetMesh()->GetAnimInstance() : nullptr;
+	const float Length = AnimInst ? AnimInst->Montage_Play(Montage, PlayRate, EMontagePlayReturnType::MontageLength, StartAt) : 0.f;
 	if (Length <= 0.f)
 	{
 		return false;
@@ -329,6 +437,11 @@ bool UPlayerAttackComponent::StartAttack(bool bHeavy)
 	PlayingMontage = Montage;
 	PendingDamage = -1.f;
 
+	LightComboIndex = bHeavy ? 0 : ComboStep;
+	bComboQueued = false;
+	bHitboxClosedThisAttack = false;
+	HitboxClosedPos = 0.f;
+
 	// 새 공격 = 새 판정 구간. 히트박스가 켜지는 순간을 보려고 Tick을 켠다
 	StartNewWindow(bHeavy ? TEXT("강공격 시작") : TEXT("약공격 시작"));
 	bHitboxWasOn = IsHitboxOn();
@@ -337,8 +450,9 @@ bool UPlayerAttackComponent::StartAttack(bool bHeavy)
 	UWorld* World = GetWorld();
 	World->GetTimerManager().ClearTimer(LightEndTimer);
 
-	// 몸을 보스 쪽으로 돌린다. 약공격은 락온 부품이 IA_Attack을 직접 듣고 있으므로 강공격만 여기서 부른다
-	if (bHeavy)
+	// 몸을 보스 쪽으로 돌린다. 약공격 1타는 락온 부품이 IA_Attack을 직접 듣고 있으므로,
+	// 강공격과 콤보 2타 이후(입력이 앞 타 도중에 들어와 이미 지나간 시점)만 여기서 부른다
+	if (bHeavy || ComboStep > 0)
 	{
 		if (USoftLockOnComponent* LockOn = Character->FindComponentByClass<USoftLockOnComponent>())
 		{
@@ -346,7 +460,7 @@ bool UPlayerAttackComponent::StartAttack(bool bHeavy)
 		}
 	}
 
-	if (!bHeavy && !LightMontage)
+	if (!bHeavy && Montage == HeavyMontage.Get())
 	{
 		const float EndSeconds = UTableValueLibrary::GetTuning(TEXT("PLAYER_LIGHT_END_TIME"), DefaultLightEndSeconds);
 		const float RealEnd = EndSeconds / PlayRate; // 애니메이션 시간 -> 실제 시간
@@ -358,7 +472,8 @@ bool UPlayerAttackComponent::StartAttack(bool bHeavy)
 	}
 	else
 	{
-		DebugPrint(FString::Printf(TEXT("[공격] %s  %s  위력 x%.2f  속도 x%.2f  길이 %.2f초"), bHeavy ? TEXT("강공격") : TEXT("약공격"), *Montage->GetName(), Power, PlayRate, Length),
+		const FString Kind = bHeavy ? FString(TEXT("강공격")) : FString::Printf(TEXT("약공격 %d타 (%.2f초부터)"), ComboStep + 1, StartAt);
+		DebugPrint(FString::Printf(TEXT("[공격] %s  %s  위력 x%.2f  속도 x%.2f  길이 %.2f초"), *Kind, *Montage->GetName(), Power, PlayRate, Length),
 			bHeavy ? FColor::Orange : FColor::Cyan);
 	}
 	return true;
@@ -385,7 +500,7 @@ void UPlayerAttackComponent::HandleLightEnd()
 void UPlayerAttackComponent::DebugPrint(const FString& Msg, const FColor& Color) const
 {
 	UE_LOG(LogTemp, Log, TEXT("%s"), *Msg);
-	if (bDrawDebug && GEngine)
+	if (bDrawDebug && IsScreenDebugOn() && GEngine)
 	{
 		GEngine->AddOnScreenDebugMessage(-1, 4.f, Color, Msg);
 	}

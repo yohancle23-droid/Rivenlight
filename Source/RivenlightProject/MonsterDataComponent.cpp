@@ -10,6 +10,14 @@
 #include "TimerManager.h"
 #include "UObject/UnrealType.h"
 
+// 화면 디버그 글자 스위치. 콘솔에서 rl.ScreenDebug 1 로 켠다 (기본 꺼짐, 출력 로그에는 항상 남음)
+static bool IsScreenDebugOn()
+{
+	const IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("rl.ScreenDebug"));
+	return V && V->GetBool();
+}
+
+
 DEFINE_LOG_CATEGORY_STATIC(LogMonsterData, Log, All);
 
 UMonsterDataComponent::UMonsterDataComponent()
@@ -187,7 +195,7 @@ bool UMonsterDataComponent::ApplyFromTable(bool bForce)
 	const FString Msg = FString::Printf(TEXT("[MonsterData] %s: MoveSpeed=%.0f Rotation=%.0f Sight=%.0f/%.0f%s"),
 		*MonsterRowId.ToString(), Row->MoveSpeedCmPerSec, Row->RotationRateYawDegPerSec, Row->SightRadiusCm, Row->LoseSightRadiusCm, *StatusMsg);
 	UE_LOG(LogMonsterData, Log, TEXT("%s"), *Msg);
-	if (bShowDebugMessage && GEngine)
+	if (bShowDebugMessage && IsScreenDebugOn() && GEngine)
 	{
 		GEngine->AddOnScreenDebugMessage(-1, 5.f, FColor::Green, Msg);
 	}

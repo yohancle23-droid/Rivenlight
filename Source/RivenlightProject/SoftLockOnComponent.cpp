@@ -16,6 +16,14 @@
 #include "GameFramework/PlayerController.h"
 #include "InputAction.h"
 
+// 화면 디버그 글자 스위치. 콘솔에서 rl.ScreenDebug 1 로 켠다 (기본 꺼짐, 출력 로그에는 항상 남음)
+static bool IsScreenDebugOn()
+{
+	const IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("rl.ScreenDebug"));
+	return V && V->GetBool();
+}
+
+
 USoftLockOnComponent::USoftLockOnComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
@@ -501,7 +509,7 @@ void USoftLockOnComponent::DebugArrow(const FColor& Color) const
 void USoftLockOnComponent::DebugPrint(const FString& Msg, const FColor& Color) const
 {
 	UE_LOG(LogTemp, Log, TEXT("%s"), *Msg);
-	if (GEngine)
+	if (IsScreenDebugOn() && GEngine)
 	{
 		GEngine->AddOnScreenDebugMessage(-1, 6.f, Color, Msg);
 	}

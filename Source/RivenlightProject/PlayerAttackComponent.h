@@ -43,6 +43,16 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player Attack")
 	TObjectPtr<UAnimMontage> LightMontage;
 
+	// 약공격 콤보 몽타주 (순서대로 1타, 2타, 3타). 채워 두면 Light Montage 대신 이걸 쓴다.
+	// 공격 중에 왼클릭을 다시 누르면 다음 타를 예약하고, 지금 타의 히트박스가 꺼진 뒤 이어 준다.
+	// 표: PLAYER_LIGHT_COMBO_INPUT_OPEN(예약 받기 시작 시점, 초), PLAYER_LIGHT_COMBO_DELAY(히트박스 꺼진 뒤 이어지기까지, 초),
+	//     PLAYER_LIGHT_FINISH_POWER(마지막 타 위력 배율)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player Attack")
+	TArray<TObjectPtr<UAnimMontage>> LightComboMontages;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player Attack|Default")
+	float DefaultLightFinishPower = 1.5f;
+
 	// 강공격 몽타주 (MM_Attack_01_Montage)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player Attack")
 	TObjectPtr<UAnimMontage> HeavyMontage;
@@ -163,7 +173,15 @@ private:
 	void TryBindInput();
 	void StartLightAttackFromInput();
 	void StartHeavyAttackFromInput();
-	bool StartAttack(bool bHeavy);
+	bool StartAttack(bool bHeavy, int32 ComboStep);
+
+	// 약공격 콤보
+	int32 LightComboIndex = 0;          // 지금 몇 번째 타인가 (0 = 1타)
+	bool bComboQueued = false;          // 다음 타 예약됨
+	bool bHitboxClosedThisAttack = false;
+	float HitboxClosedPos = 0.f;        // 이번 타에서 히트박스가 꺼진 몽타주 시간
+	int32 GetLightComboCount() const;
+	UAnimMontage* GetLightMontage(int32 Step) const;
 	bool IsAttacking() const;
 	void HandleLightEnd();
 	void DebugPrint(const FString& Msg, const FColor& Color) const;
