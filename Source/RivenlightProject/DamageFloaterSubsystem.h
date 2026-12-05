@@ -22,6 +22,18 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Damage Floater", meta = (DisplayName = "Show Damage Number"))
 	void ShowDamage(FVector WorldLocation, float Damage, bool bCritical);
 
+	// WorldLocation 위에 글자를 띄운다 (극한 회피, 그림자 밟기 같은 이름). 한글 글꼴 사용 (T-39)
+	void ShowLabel(FVector WorldLocation, const FString& Text, FLinearColor Color);
+
+	// WorldLocation에 화면을 가로지르는 십자 섬광을 그린다 (보스 공격 전조, T-39)
+	void ShowCrossFlare(FVector WorldLocation, FLinearColor Color, float LifeSeconds);
+
+	// WorldLocation(발밑)에 바닥처럼 납작한 고리가 퍼진다 (극한 회피, T-39)
+	void ShowRing(FVector WorldLocation, FLinearColor Color, float LifeSeconds);
+
+	// 화면 전체에 바깥에서 가운데로 몰리는 흰 속도선 (그림자 밟기, T-39)
+	void ShowSpeedLines(float LifeSeconds);
+
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 	virtual void Deinitialize() override;
@@ -40,10 +52,23 @@ private:
 		FVector2D Position = FVector2D(-1000.0, -1000.0);
 		float StackTarget = 0.f;   // 뒤에 새 숫자가 뜰 때마다 위로 밀려 올라갈 거리
 		float StackOffset = 0.f;   // 지금까지 밀려 올라간 거리 (부드럽게 따라감)
+		float Rise = 55.f;         // 떠오르는 거리
+		float PopFrom = 1.35f;     // 처음 튀는 크기
+		float PopTime = 0.08f;     // 튀었다가 제 크기로 돌아오는 시간 (수명 비율)
+		bool bNoStack = false;     // 데미지 숫자처럼 위로 밀리지 않는다 (섬광)
 		TSharedPtr<SWidget> Widget;
 	};
 
 	TArray<TSharedPtr<FFloater>> Floaters;
+
+	// 화면 전체 효과 (속도선)
+	struct FScreenFx
+	{
+		TSharedPtr<SWidget> Widget;
+		double StartSeconds = 0.0;
+		float LifeSeconds = 0.5f;
+	};
+	TArray<FScreenFx> ScreenFxs;
 	TSharedPtr<SConstraintCanvas> Canvas;
 
 	bool EnsureCanvas();

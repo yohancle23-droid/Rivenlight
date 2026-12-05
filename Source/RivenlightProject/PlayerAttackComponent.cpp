@@ -10,6 +10,7 @@
 #include "EnhancedInputComponent.h"
 #include "GameFramework/Character.h"
 #include "InputAction.h"
+#include "PerfectDodgeSubsystem.h"
 #include "SoftLockOnComponent.h"
 #include "TableValueLibrary.h"
 #include "TimerManager.h"
@@ -166,6 +167,12 @@ bool UPlayerAttackComponent::TryRegisterHit(AActor* OtherActor, UPrimitiveCompon
 	const float Base = GetBaseDamage();
 	const float NoCrit = Base * CurrentPower;
 	PendingDamage = bLastHitCritical ? NoCrit * CritMult : NoCrit;
+
+	// 그림자 밟기 디버프 중이면 받는 피해 증가 (T-39)
+	if (const UPerfectDodgeSubsystem* Dodge = GetWorld() ? GetWorld()->GetSubsystem<UPerfectDodgeSubsystem>() : nullptr)
+	{
+		PendingDamage *= Dodge->GetDamageTakenMult(OtherActor);
+	}
 
 	DebugPrint(FString::Printf(TEXT("[공격] 명중  %s  기본 %.0f x 위력 %.2f = 데미지 %.0f"),
 		bCurrentIsHeavy ? TEXT("강공격") : TEXT("약공격"), Base, CurrentPower, NoCrit), FColor::White);
@@ -404,6 +411,12 @@ bool UPlayerAttackComponent::StartAttack(bool bHeavy, int32 ComboStep)
 	{
 		DebugPrint(TEXT("[공격] 경고: 몽타주가 비어 있음"), FColor::Red);
 		return false;
+	}
+
+	// 극한 회피 직후면 그림자 밟기: 보스 등 뒤로 순간이동하고 보스에게 디버프 (T-39)
+	if (UPerfectDodgeSubsystem* Dodge = GetWorld() ? GetWorld()->GetSubsystem<UPerfectDodgeSubsystem>() : nullptr)
+	{
+		Dodge->TryShadowStep(Character);
 	}
 
 	// 약공격 콤보의 마지막 타(2타 이상일 때)는 마무리 위력
