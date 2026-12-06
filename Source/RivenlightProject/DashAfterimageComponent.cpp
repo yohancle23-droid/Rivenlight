@@ -161,11 +161,17 @@ void UDashAfterimageComponent::UpdateLean(float DeltaTime)
 
 void UDashAfterimageComponent::SpawnGhost()
 {
+	SpawnGhostEx(GhostColor, 0.f, 0.f, false);
+}
+
+int32 UDashAfterimageComponent::SpawnGhostEx(const FLinearColor& Color, float OpacityIn, float LifeIn, bool bWeaponsOnly)
+{
+	int32 WeaponsCopied = 0;
 	AActor* Owner = GetOwner();
 	UWorld* World = GetWorld();
 	if (!Owner || !World || !GhostMaterial)
 	{
-		return;
+		return 0;
 	}
 
 	USkeletalMeshComponent* Src = nullptr;
@@ -179,7 +185,7 @@ void UDashAfterimageComponent::SpawnGhost()
 	}
 	if (!Src || !Src->GetSkinnedAsset())
 	{
-		return;
+		return 0;
 	}
 
 	// 오래된 잔상부터 지워 개수 제한을 지킨다
@@ -199,14 +205,14 @@ void UDashAfterimageComponent::SpawnGhost()
 	AActor* GhostActor = World->SpawnActor<AActor>(AActor::StaticClass(), MeshXform, Params);
 	if (!GhostActor)
 	{
-		return;
+		return 0;
 	}
 
-	const float Life = FMath::Max(0.05f, Tune(TEXT("GHOST_LIFE"), DefaultLife));
-	const float Opacity = FMath::Clamp(Tune(TEXT("GHOST_OPACITY"), DefaultOpacity), 0.f, 1.f);
+	const float Life = FMath::Max(0.05f, LifeIn > 0.f ? LifeIn : Tune(TEXT("GHOST_LIFE"), DefaultLife));
+	const float Opacity = FMath::Clamp(OpacityIn > 0.f ? OpacityIn : Tune(TEXT("GHOST_OPACITY"), DefaultOpacity), 0.f, 1.f);
 
 	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(GhostMaterial, GhostActor);
-	Mid->SetVectorParameterValue(ColorParam, GhostColor);
+	Mid->SetVectorParameterValue(ColorParam, Color);
 	Mid->SetScalarParameterValue(OpacityParam, Opacity);
 
 	// 몸: 지금 자세를 그대로 복사해 굳힌다
@@ -221,6 +227,10 @@ void UDashAfterimageComponent::SpawnGhost()
 	for (int32 i = 0; i < Body->GetNumMaterials(); ++i)
 	{
 		Body->SetMaterial(i, Mid);
+	}
+	if (bWeaponsOnly)
+	{
+		Body->SetVisibility(false, false); // 몸은 숨기고, 붙은 무기 복사본만 보이게 (자식은 따로 보임 설정)
 	}
 
 	// 칼: 몸에 붙어 있고 보이는 스태틱 메시를 같은 자리에 복사한다
@@ -245,6 +255,7 @@ void UDashAfterimageComponent::SpawnGhost()
 			{
 				Copy->SetMaterial(i, Mid);
 			}
+			++WeaponsCopied;
 		}
 	}
 
@@ -258,6 +269,7 @@ void UDashAfterimageComponent::SpawnGhost()
 	G.Life = Life;
 	G.StartOpacity = Opacity;
 	Ghosts.Add(G);
+	return WeaponsCopied;
 }
 
 void UDashAfterimageComponent::UpdateGhosts(double Now)

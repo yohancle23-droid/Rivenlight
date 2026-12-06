@@ -2,10 +2,16 @@
 
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
+#include "Animation/AnimNotifies/AnimNotifyState.h"
 #include "Camera/CameraComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "DamageFloaterSubsystem.h"
+#include "DashAfterimageComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Character.h"
@@ -14,7 +20,12 @@
 #include "HAL/PlatformTime.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "HAL/IConsoleManager.h"
+#include "InputCoreTypes.h"
 #include "Materials/MaterialInterface.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "TableValueLibrary.h"
 
 namespace PerfectDodge
@@ -22,26 +33,17 @@ namespace PerfectDodge
 	// 이 글자가 클래스 이름에 있으면 보스
 	const TCHAR* BossClassKeyword = TEXT("TalisRibbon");
 
-	// 판정 대상 타격. 몽타주 이름에 Keyword가 들어 있으면 그 공격. 기본 구간 = 몽타주의 ANS_TraceWindow (2026-12-06 에디터에서 읽음)
-	struct FHitDef
-	{
-		const TCHAR* Keyword;
-		const TCHAR* Row;      // 표 줄 이름 가운데 부분
-		float Start;
-		float End;
-	};
-	const FHitDef Hits[] = {
-		{ TEXT("NormalAttack"), TEXT("NORMAL_HIT1"), 0.597f, 0.902f },
-		{ TEXT("NormalAttack"), TEXT("NORMAL_HIT2"), 2.231f, 2.510f },
-		{ TEXT("DashAttack"),   TEXT("DASH_HIT1"),   0.709f, 0.866f },
-	};
-	constexpr int32 NumHits = UE_ARRAY_COUNT(Hits);
+	// 몽타주의 판정 구간 알림 이름 (ANS_TraceWindow_C)
+	const TCHAR* TraceWindowKeyword = TEXT("TraceWindow");
 
-	// 몸을 빛나게 덧씌우는 재질 = 대시 잔상 재질 재사용 (Color, Opacity 파라미터)
+	// 구체를 만들 때 쓰는 빛 재질 = 대시 잔상 재질 재사용 (Color, Opacity 파라미터)
 	const TCHAR* GlowMaterialPath = TEXT("/Game/Characters/PlayerAnims/FX/M_DashAfterimage.M_DashAfterimage");
 	const FName ColorParam(TEXT("Color"));
 	const FName OpacityParam(TEXT("Opacity"));
-	const FLinearColor TelegraphColor(4.f, 0.12f, 0.05f, 1.f);
+
+	const FLinearColor AxeColor(4.f, 0.35f, 0.1f, 1.f);       // 도끼 빛 (붉은 주황)
+	const FLinearColor CrossColor(1.f, 0.08f, 0.04f, 1.f);    // 극한 회피 전조 십자
+	const FLinearColor DodgeBlue(0.6f, 1.6f, 4.f, 1.f);       // 극한 회피 색
 
 	// 이보다 빠르면 대시가 아니라 순간이동(부활 등)으로 본다
 	constexpr float TeleportSpeed = 20000.f;
@@ -55,13 +57,56 @@ namespace PerfectDodge
 		return UTableValueLibrary::GetTuning(FName(*(FString(TEXT("PERFECT_DODGE_")) + Suffix)), Default);
 	}
 
-	bool MontageMatches(const UAnimMontage* M, int32 HitIndex)
-	{
-		return M && M->GetName().Contains(Hits[HitIndex].Keyword);
-	}
+	// 몸에 붙는 푸른 오라 (Niagara Examples 팩). 팩이 없으면 아무것도 안 하고 넘어간다
+	const TCHAR* LightningPath = TEXT("/Game/NiagaraExamples/FX_Player/NS_Player_Buff_Looping.NS_Player_Buff_Looping");
 }
 
 using namespace PerfectDodge;
+
+void UPerfectDodgeSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	// 번개 이펙트를 미리 읽어 둔다. 처음 터질 때 읽고 컴파일하느라 끊기는 걸 막는다
+	LightningSys = LoadObject<UNiagaraSystem>(nullptr, LightningPath);
+}
+
+void UPerfectDodgeSubsystem::DebugDodge()
+{
+	ACharacter* Player = GetWorld() && GetWorld()->GetFirstPlayerController() ? Cast<ACharacter>(GetWorld()->GetFirstPlayerController()->GetPawn()) : nullptr;
+	if (Player)
+	{
+		BeginPerfectDodge(Player, nullptr, 0.f, FPlatformTime::Seconds());
+	}
+}
+
+void UPerfectDodgeSubsystem::DebugShadowStep()
+{
+	ACharacter* Player = GetWorld() && GetWorld()->GetFirstPlayerController() ? Cast<ACharacter>(GetWorld()->GetFirstPlayerController()->GetPawn()) : nullptr;
+	FindBoss(FPlatformTime::Seconds());
+	if (Player && Boss.IsValid())
+	{
+		CounterUntil = FPlatformTime::Seconds() + 1.0;
+		TryShadowStep(Player);
+	}
+}
+
+// 콘솔: PD.Dodge = 극한 회피 연출 바로 터뜨리기, PD.Shadow = 그림자 밟기 바로 터뜨리기 (시험·촬영 확인용)
+static FAutoConsoleCommandWithWorld GPDDodgeCmd(TEXT("PD.Dodge"), TEXT("극한 회피 연출을 지금 바로 시험한다"),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (UPerfectDodgeSubsystem* Sub = World ? World->GetSubsystem<UPerfectDodgeSubsystem>() : nullptr)
+		{
+			Sub->DebugDodge();
+		}
+	}));
+static FAutoConsoleCommandWithWorld GPDShadowCmd(TEXT("PD.Shadow"), TEXT("그림자 밟기를 지금 바로 시험한다"),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (UPerfectDodgeSubsystem* Sub = World ? World->GetSubsystem<UPerfectDodgeSubsystem>() : nullptr)
+		{
+			Sub->DebugShadowStep();
+		}
+	}));
 
 bool UPerfectDodgeSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
 {
@@ -78,9 +123,8 @@ void UPerfectDodgeSubsystem::Deinitialize()
 	EndInvuln();
 	EndSlow();
 	EndGray();
-	EndGlow();
-	EndPlayerGlow();
 	EndStepFx();
+	RestoreBody();
 	if (ACharacter* B = DebuffBoss.Get())
 	{
 		B->CustomTimeDilation = 1.f;
@@ -110,7 +154,50 @@ ACharacter* UPerfectDodgeSubsystem::FindBoss(double Now)
 	return nullptr;
 }
 
-bool UPerfectDodgeSubsystem::GetBossAttack(ACharacter* InBoss, UAnimMontage*& OutMontage, float& OutPos) const
+auto UPerfectDodgeSubsystem::GetWindows(const UAnimMontage* Montage) -> const TArray<FHitWin>&
+{
+	if (const TArray<FHitWin>* Found = WindowCache.Find(Montage))
+	{
+		return *Found;
+	}
+	TArray<FHitWin>& Out = WindowCache.Add(Montage);
+	if (Montage)
+	{
+		for (const FAnimNotifyEvent& N : Montage->Notifies)
+		{
+			if (!N.NotifyStateClass || !N.NotifyStateClass->GetClass()->GetName().Contains(TraceWindowKeyword))
+			{
+				continue;
+			}
+			FHitWin W;
+			W.Start = N.GetTriggerTime();
+			W.End = N.GetEndTriggerTime();
+			bool bDuplicate = false;
+			for (const FHitWin& E : Out)
+			{
+				if (FMath::Abs(E.Start - W.Start) < 0.02f)
+				{
+					bDuplicate = true; // 같은 구간에 겹쳐 둔 알림(왼손/오른손 등)은 하나로
+				}
+			}
+			if (!bDuplicate && W.End > W.Start)
+			{
+				Out.Add(W);
+			}
+		}
+		Out.Sort([](const FHitWin& A, const FHitWin& B) { return A.Start < B.Start; });
+
+		FString List;
+		for (const FHitWin& W : Out)
+		{
+			List += FString::Printf(TEXT(" %.2f~%.2f"), W.Start, W.End);
+		}
+		UE_LOG(LogTemp, Log, TEXT("[극한회피] 몽타주 %s 판정 구간 %d개:%s"), *Montage->GetName(), Out.Num(), *List);
+	}
+	return Out;
+}
+
+bool UPerfectDodgeSubsystem::GetBossAttack(ACharacter* InBoss, UAnimMontage*& OutMontage, float& OutPos, const TArray<FHitWin>*& OutWins)
 {
 	const USkeletalMeshComponent* Mesh = InBoss ? InBoss->GetMesh() : nullptr;
 	UAnimInstance* Anim = Mesh ? Mesh->GetAnimInstance() : nullptr;
@@ -119,24 +206,15 @@ bool UPerfectDodgeSubsystem::GetBossAttack(ACharacter* InBoss, UAnimMontage*& Ou
 	{
 		return false;
 	}
-	for (int32 i = 0; i < NumHits; ++i)
+	const TArray<FHitWin>& Wins = GetWindows(M);
+	if (Wins.Num() == 0)
 	{
-		if (MontageMatches(M, i))
-		{
-			OutMontage = M;
-			OutPos = Anim->Montage_GetPosition(M);
-			return true;
-		}
+		return false; // 판정 구간이 없는 몽타주(피격, 기절 등)는 대상이 아니다
 	}
-	return false;
-}
-
-bool UPerfectDodgeSubsystem::GetHitWindow(int32 HitIndex, float& OutStart, float& OutEnd) const
-{
-	const FString Row(Hits[HitIndex].Row);
-	OutStart = Tune(*(Row + TEXT("_START")), Hits[HitIndex].Start);
-	OutEnd = Tune(*(Row + TEXT("_END")), Hits[HitIndex].End);
-	return OutStart >= 0.f && OutEnd > OutStart;
+	OutMontage = M;
+	OutPos = Anim->Montage_GetPosition(M);
+	OutWins = &Wins;
+	return true;
 }
 
 void UPerfectDodgeSubsystem::Tick(float DeltaTime)
@@ -161,202 +239,112 @@ void UPerfectDodgeSubsystem::Tick(float DeltaTime)
 		UpdateDashDetect(Player, B, DeltaTime, Now);
 	}
 	UpdateEffects(B, Now);
+	UpdateDodgeBody(Now);
 }
 
 // ---------------- 전조 ----------------
 
-void UPerfectDodgeSubsystem::PickTelegraphHit(UAnimMontage* Montage)
+void UPerfectDodgeSubsystem::PickChosenWindow(const UAnimMontage* Montage, const TArray<FHitWin>& Wins)
 {
-	// 이 공격의 타마다 확률을 굴리고, 당첨된 타가 여럿이면 그중 하나만 고른다 (한 공격에 전조는 최대 1타)
-	const float Chance = Tune(TEXT("TELEGRAPH_CHANCE"), 15.f);
+	// 이 공격의 타마다 확률을 굴리고, 당첨된 타가 여럿이면 그중 하나만 고른다 (한 공격에 십자 전조는 최대 1타)
+	const float Chance = Tune(TEXT("TELEGRAPH_CHANCE"), 100.f) /* 임시: 시험용 100. 시험 끝나면 15로 되돌릴 것 */;
 	TArray<int32> Won;
-	for (int32 i = 0; i < NumHits; ++i)
+	for (int32 i = 0; i < Wins.Num(); ++i)
 	{
-		if (MontageMatches(Montage, i) && FMath::FRandRange(0.f, 100.f) < Chance)
+		if (FMath::FRandRange(0.f, 100.f) < Chance)
 		{
 			Won.Add(i);
 		}
 	}
-	TeleChosenHit = Won.Num() > 0 ? Won[FMath::RandRange(0, Won.Num() - 1)] : -1;
-	bTeleShown = false;
-	DebugLine(TeleChosenHit >= 0
-		? FString::Printf(TEXT("[극한회피] 전조 당첨: %s"), Hits[TeleChosenHit].Row)
-		: FString::Printf(TEXT("[극한회피] 이번 공격 전조 없음 (%s)"), *Montage->GetName()), FColor::Silver);
+	ChosenWin = Won.Num() > 0 ? Won[FMath::RandRange(0, Won.Num() - 1)] : -1;
+	bCrossShown = false;
+	DebugLine(ChosenWin >= 0
+		? FString::Printf(TEXT("[극한회피] 십자 전조 당첨: %s %d타"), *Montage->GetName(), ChosenWin + 1)
+		: FString::Printf(TEXT("[극한회피] 십자 전조 없음: %s"), *Montage->GetName()), FColor::Silver);
 }
 
 void UPerfectDodgeSubsystem::UpdateTelegraph(ACharacter* InBoss, double Now)
 {
 	UAnimMontage* M = nullptr;
 	float Pos = 0.f;
-	if (InBoss && GetBossAttack(InBoss, M, Pos))
-	{
-		// 새 공격이 시작됐거나 처음부터 다시 틀면 이번 공격의 전조 타를 새로 뽑는다
-		if (M != TeleMontage.Get() || Pos < TeleLastPos)
-		{
-			PickTelegraphHit(M);
-		}
-
-		if (TeleChosenHit >= 0 && !bTeleShown)
-		{
-			float S, E;
-			if (GetHitWindow(TeleChosenHit, S, E))
-			{
-				const float T = FMath::Max(0.f, S - Tune(TEXT("TELEGRAPH_LEAD"), 0.35f));
-				if (Pos >= T && Pos < S)
-				{
-					StartTelegraph(InBoss, Now);
-					bTeleShown = true;
-				}
-			}
-		}
-		TeleMontage = M;
-		TeleLastPos = Pos;
-	}
-	else
+	const TArray<FHitWin>* Wins = nullptr;
+	if (!(InBoss && GetBossAttack(InBoss, M, Pos, Wins)))
 	{
 		TeleMontage = nullptr;
 		TeleLastPos = -1.f;
-		TeleChosenHit = -1;
-	}
-
-	// 몸 빛: 확 켜졌다가 서서히 꺼진다
-	if (bGlowOn)
-	{
-		if (Now >= GlowEnd || !GlowMesh.IsValid() || !GlowMid)
-		{
-			EndGlow();
-		}
-		else
-		{
-			const float T = float((Now - GlowStart) / FMath::Max(GlowEnd - GlowStart, 0.01));
-			GlowMid->SetScalarParameterValue(OpacityParam, Tune(TEXT("TELEGRAPH_OPACITY"), 0.7f) * (1.f - T * T));
-		}
-	}
-}
-
-void UPerfectDodgeSubsystem::StartTelegraph(ACharacter* InBoss, double Now)
-{
-	const float Seconds = Tune(TEXT("TELEGRAPH_SECONDS"), 0.45f);
-
-	// 1) 몸 전체를 붉게 빛나게 (원래 덧씌운 재질이 있으면 기억했다가 되돌린다)
-	EnsureGlowMaterial();
-	USkeletalMeshComponent* Mesh = InBoss->GetMesh();
-	if (Mesh && GlowMid)
-	{
-		if (!bGlowOn)
-		{
-			PrevOverlay = Mesh->GetOverlayMaterial();
-		}
-		GlowMid->SetVectorParameterValue(ColorParam, TelegraphColor);
-		GlowMid->SetScalarParameterValue(OpacityParam, Tune(TEXT("TELEGRAPH_OPACITY"), 0.7f));
-		Mesh->SetOverlayMaterial(GlowMid);
-		GlowMesh = Mesh;
-		bGlowOn = true;
-		GlowStart = Now;
-		GlowEnd = Now + Seconds;
-	}
-
-	// 2) 공격 지점(머리 높이)에 십자 섬광
-	FVector At = InBoss->GetActorLocation() + FVector(0.f, 0.f, 60.f);
-	if (Mesh && Mesh->DoesSocketExist(TEXT("head")))
-	{
-		At = Mesh->GetSocketLocation(TEXT("head"));
-	}
-	if (UDamageFloaterSubsystem* Floater = GetWorld() ? GetWorld()->GetSubsystem<UDamageFloaterSubsystem>() : nullptr)
-	{
-		Floater->ShowCrossFlare(At, FLinearColor(1.f, 0.08f, 0.04f, 1.f), Seconds);
-	}
-}
-
-bool UPerfectDodgeSubsystem::EnsureGlowMaterial()
-{
-	if (!bTriedLoadGlow)
-	{
-		bTriedLoadGlow = true;
-		GlowMaterial = LoadObject<UMaterialInterface>(nullptr, GlowMaterialPath);
-		if (GlowMaterial)
-		{
-			GlowMid = UMaterialInstanceDynamic::Create(GlowMaterial, this);
-			PlayerGlowMid = UMaterialInstanceDynamic::Create(GlowMaterial, this);
-		}
-		else
-		{
-			UE_LOG(LogTemp, Warning, TEXT("[극한회피] 빛 재질을 못 찾음: %s"), GlowMaterialPath);
-		}
-	}
-	return GlowMaterial != nullptr;
-}
-
-void UPerfectDodgeSubsystem::BeginPlayerGlow(ACharacter* Player, double Now, float Seconds)
-{
-	USkeletalMeshComponent* Mesh = Player ? Player->GetMesh() : nullptr;
-	if (!Mesh || !EnsureGlowMaterial() || !PlayerGlowMid)
-	{
+		ChosenWin = -1;
 		return;
 	}
-	if (!bPlayerGlowOn)
-	{
-		PlayerPrevOverlay = Mesh->GetOverlayMaterial();
-	}
-	PlayerGlowMid->SetVectorParameterValue(ColorParam, FLinearColor(0.6f, 1.6f, 4.f, 1.f));
-	PlayerGlowMid->SetScalarParameterValue(OpacityParam, Tune(TEXT("PLAYER_GLOW_OPACITY"), 0.75f));
-	Mesh->SetOverlayMaterial(PlayerGlowMid);
-	PlayerGlowMesh = Mesh;
-	bPlayerGlowOn = true;
-	PlayerGlowStart = Now;
-	PlayerGlowEnd = Now + Seconds;
-}
 
-void UPerfectDodgeSubsystem::EndPlayerGlow()
-{
-	if (!bPlayerGlowOn)
+	// 새 공격이 시작됐거나 처음부터 다시 틀면 이번 공격의 십자 전조 타를 새로 뽑는다
+	if (M != TeleMontage.Get() || Pos < TeleLastPos)
 	{
-		return;
+		PickChosenWindow(M, *Wins);
 	}
-	bPlayerGlowOn = false;
-	if (UMeshComponent* Mesh = PlayerGlowMesh.Get())
-	{
-		Mesh->SetOverlayMaterial(PlayerPrevOverlay.Get());
-	}
-	PlayerGlowMesh = nullptr;
-	PlayerPrevOverlay = nullptr;
-}
+	TeleMontage = M;
+	TeleLastPos = Pos;
 
-void UPerfectDodgeSubsystem::EndGlow()
-{
-	if (!bGlowOn)
+	// 1) 모든 패턴: 타격 AXE_LEAD초 전부터 타격이 끝날 때까지 무기가 붉게 빛난다
+	const float AxeLead = Tune(TEXT("AXE_LEAD"), 0.3f);
+	bool bAxeActive = false;
+	for (const FHitWin& W : *Wins)
 	{
-		return;
+		if (Pos >= W.Start - AxeLead && Pos <= W.End)
+		{
+			bAxeActive = true;
+		}
 	}
-	bGlowOn = false;
-	if (UMeshComponent* Mesh = GlowMesh.Get())
+	if (bAxeActive && Now - LastAxeGhost >= 0.03)
 	{
-		Mesh->SetOverlayMaterial(PrevOverlay.Get());
+		if (UDashAfterimageComponent* Ghost = InBoss->FindComponentByClass<UDashAfterimageComponent>())
+		{
+			const int32 Copied = Ghost->SpawnGhostEx(AxeColor, Tune(TEXT("AXE_OPACITY"), 0.9f), 0.12f, true);
+			if (!bLoggedAxe)
+			{
+				bLoggedAxe = true;
+				UE_LOG(LogTemp, Log, TEXT("[극한회피] 도끼 빛: 복사된 무기 %d개 (0이면 무기가 스태틱 메시가 아니라 빛이 안 보임)"), Copied);
+			}
+		}
+		LastAxeGhost = Now;
 	}
-	GlowMesh = nullptr;
-	PrevOverlay = nullptr;
+
+	// 2) 극한 회피용 십자 섬광: 당첨된 타 하나만
+	if (ChosenWin >= 0 && ChosenWin < Wins->Num() && !bCrossShown)
+	{
+		const float S = (*Wins)[ChosenWin].Start;
+		const float T = FMath::Max(0.f, S - Tune(TEXT("TELEGRAPH_LEAD"), 0.35f));
+		if (Pos >= T && Pos < S)
+		{
+			bCrossShown = true;
+			FVector At = InBoss->GetActorLocation() + FVector(0.f, 0.f, 60.f);
+			USkeletalMeshComponent* Mesh = InBoss->GetMesh();
+			if (Mesh && Mesh->DoesSocketExist(TEXT("head")))
+			{
+				At = Mesh->GetSocketLocation(TEXT("head"));
+			}
+			if (UDamageFloaterSubsystem* Floater = GetWorld() ? GetWorld()->GetSubsystem<UDamageFloaterSubsystem>() : nullptr)
+			{
+				Floater->ShowCrossFlare(At, CrossColor, Tune(TEXT("TELEGRAPH_SECONDS"), 0.45f));
+				// 대시 키(Space) 버튼이 이 타의 판정이 끝날 때까지 푸르게 깜빡인다
+				Floater->ShowDashPrompt((S - Pos) + Tune(TEXT("POST"), 0.15f) + 0.1f);
+			}
+		}
+	}
 }
 
 // ---------------- 판정 ----------------
 
 void UPerfectDodgeSubsystem::UpdateDashDetect(ACharacter* Player, ACharacter* InBoss, float DeltaTime, double Now)
 {
-	const FVector Loc = Player->GetActorLocation();
-	// 플레이어가 실제로 움직인 시간 = 세상 시간 x 플레이어 개인 배율
-	const float Dt = DeltaTime * FMath::Max(Player->CustomTimeDilation, 0.01f);
-	if (bHasLastLoc && Dt > KINDA_SMALL_NUMBER)
+	// 극한 회피 키 = Left Shift (대시는 Space라서 따로 간다). 눌린 순간 한 번만 판정한다.
+	// 키 입력은 입력 매핑 없이 컨트롤러의 키 상태를 직접 읽는다 (블루프린트를 건드리지 않기 위해)
+	const APlayerController* PC = Cast<APlayerController>(Player->GetController());
+	const bool bDown = PC && PC->IsInputKeyDown(EKeys::LeftShift);
+	if (bDown && !bPlayerDashing && !bStepping)
 	{
-		const float Speed = FVector::Dist2D(Loc, LastPlayerLoc) / Dt;
-		const bool bFast = Speed >= Tune(TEXT("DASH_SPEED"), 1200.f) && Speed < TeleportSpeed;
-		// 그림자 밟기로 파고드는 움직임은 대시로 치지 않는다
-		if (bFast && !bPlayerDashing && !bStepping)
-		{
-			OnDashStart(Player, InBoss, Now);
-		}
-		bPlayerDashing = bFast;
+		OnDashStart(Player, InBoss, Now);
 	}
-	LastPlayerLoc = Loc;
-	bHasLastLoc = true;
+	bPlayerDashing = bDown; // 여기서는 "Left Shift가 눌려 있던 상태"를 뜻한다
 }
 
 void UPerfectDodgeSubsystem::OnDashStart(ACharacter* Player, ACharacter* InBoss, double Now)
@@ -368,9 +356,10 @@ void UPerfectDodgeSubsystem::OnDashStart(ACharacter* Player, ACharacter* InBoss,
 
 	UAnimMontage* M = nullptr;
 	float Pos = 0.f;
-	if (!GetBossAttack(InBoss, M, Pos))
+	const TArray<FHitWin>* Wins = nullptr;
+	if (!GetBossAttack(InBoss, M, Pos, Wins))
 	{
-		return; // 보스가 판정 대상 공격 중이 아니면 그냥 대시
+		return; // 보스가 판정 구간이 있는 공격 중이 아니면 그냥 대시
 	}
 
 	const float Dist = FVector::Dist2D(Player->GetActorLocation(), InBoss->GetActorLocation());
@@ -378,16 +367,16 @@ void UPerfectDodgeSubsystem::OnDashStart(ACharacter* Player, ACharacter* InBoss,
 	const float Pre = Tune(TEXT("PRE"), 0.3f);
 	const float Post = Tune(TEXT("POST"), 0.15f);
 
-	for (int32 i = 0; i < NumHits; ++i)
+	for (int32 i = 0; i < Wins->Num(); ++i)
 	{
-		float S, E;
-		if (!MontageMatches(M, i) || !GetHitWindow(i, S, E) || Pos < S - Pre || Pos > S + Post)
+		const FHitWin& W = (*Wins)[i];
+		if (Pos < W.Start - Pre || Pos > W.Start + Post)
 		{
 			continue;
 		}
-		if (i != TeleChosenHit)
+		if (i != ChosenWin)
 		{
-			DebugLine(FString::Printf(TEXT("[극한회피] 일반 대시: %s 는 전조 없는 타"), Hits[i].Row), FColor::Silver);
+			DebugLine(FString::Printf(TEXT("[극한회피] 일반 대시: %s %d타는 십자 전조 없음"), *M->GetName(), i + 1), FColor::Silver);
 		}
 		else if (Dist > Range)
 		{
@@ -395,13 +384,13 @@ void UPerfectDodgeSubsystem::OnDashStart(ACharacter* Player, ACharacter* InBoss,
 		}
 		else
 		{
-			DebugLine(FString::Printf(TEXT("[극한회피] 성공  %s  몽타주 %.2f초 (구간 %.2f~%.2f)  거리 %.0f"),
-				Hits[i].Row, Pos, S - Pre, S + Post, Dist), FColor::Cyan);
-			BeginPerfectDodge(Player, M, E, Now);
+			DebugLine(FString::Printf(TEXT("[극한회피] 성공  %s %d타  몽타주 %.2f초 (구간 %.2f~%.2f)  거리 %.0f"),
+				*M->GetName(), i + 1, Pos, W.Start - Pre, W.Start + Post, Dist), FColor::Cyan);
+			BeginPerfectDodge(Player, M, W.End, Now);
 		}
 		return;
 	}
-	if (TeleChosenHit >= 0)
+	if (ChosenWin >= 0)
 	{
 		DebugLine(FString::Printf(TEXT("[극한회피] 실패: 타이밍  몽타주 %.2f초  거리 %.0f"), Pos, Dist), FColor::Orange);
 	}
@@ -416,6 +405,9 @@ void UPerfectDodgeSubsystem::BeginPerfectDodge(ACharacter* Player, UAnimMontage*
 	InvulnPlayer = Player;
 	bPrevCanBeDamaged = Player->CanBeDamaged();
 	Player->SetCanBeDamaged(false);
+	// 피해는 엔진 Apply Damage가 아니라 보스 트레이스(오브젝트 타입 검사) -> 블루프린트 TakeDamage로 들어오므로
+	// CanBeDamaged로는 막히지 않는다. 피격 판정 컴포넌트의 오브젝트 타입을 바꿔 보스 트레이스가 못 찾게 한다 (피격 리액션도 안 생김)
+	HideFromTraces(Player);
 	InvulnMontage = Montage;
 	InvulnEndPos = HitEnd + 0.1f;
 	InvulnCapSeconds = Now + Tune(TEXT("INVULN_MAX_SECONDS"), 3.f);
@@ -431,15 +423,34 @@ void UPerfectDodgeSubsystem::BeginPerfectDodge(ACharacter* Player, UAnimMontage*
 
 	BeginGray(Player, Now, SlowSeconds);
 
-	ShowLabel(Player->GetActorLocation() + FVector(0.f, 0.f, 120.f), TEXT("극한 회피"), FLinearColor(0.75f, 0.9f, 1.f, 1.f));
-
-	// 극한 회피 연출: 몸이 푸르게 빛나고, 피한 자리에 푸른 고리가 퍼지고, 푸른 빛줄기가 번쩍
-	BeginPlayerGlow(Player, Now, SlowSeconds);
+	// 극한 회피 연출: 글자 + 푸른 몸 빛 + 푸른 구체 + 푸른 전기 + 발밑 고리 + 푸른 빛줄기
+	const FVector Loc = Player->GetActorLocation();
+	ShowLabel(Loc + FVector(0.f, 0.f, 120.f), TEXT("극한 회피"), FLinearColor(0.92f, 0.97f, 1.f, 1.f), FLinearColor(0.15f, 0.5f, 1.f, 0.95f));
+	BeginDodgeBody(Player, Now, SlowSeconds, DodgeBlue);
 	if (UDamageFloaterSubsystem* Floater = World ? World->GetSubsystem<UDamageFloaterSubsystem>() : nullptr)
 	{
-		const FVector Feet = Player->GetActorLocation() - FVector(0.f, 0.f, Player->GetSimpleCollisionHalfHeight());
-		Floater->ShowRing(Feet, FLinearColor(0.35f, 0.75f, 1.f, 1.f), 0.6f);
-		Floater->ShowCrossFlare(Player->GetActorLocation(), FLinearColor(0.3f, 0.7f, 1.f, 1.f), 0.3f);
+		// 레퍼런스: 캐릭터 둘레에 세워진 얇은 고리 + 가로로 긴 푸른 선 하나
+		Floater->ShowRing(Loc, FLinearColor(0.75f, 0.92f, 1.f, 1.f), 0.55f, true);
+		Floater->ShowCrossFlare(Loc, FLinearColor(0.3f, 0.7f, 1.f, 1.f), 0.4f, true);
+		Floater->ShowLightning(Loc, FLinearColor(0.3f, 0.7f, 1.f, 1.f), 0.6f);
+	}
+
+	// 몸에 붙어 따라다니는 푸른 오라 (NiagaraExamples의 NS_Player_Buff_Looping). 표 PERFECT_DODGE_NIAGARA 0이면 끔
+	if (Tune(TEXT("NIAGARA"), 1.f) > 0.5f && LightningSys && Player->GetMesh())
+	{
+		if (UNiagaraComponent* Old = AuraComp.Get())
+		{
+			Old->DestroyComponent();
+		}
+		UNiagaraComponent* Aura = UNiagaraFunctionLibrary::SpawnSystemAttached(LightningSys, Player->GetMesh(), NAME_None,
+			FVector::ZeroVector, FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, true);
+		if (Aura)
+		{
+			Aura->SetWorldScale3D(FVector(Tune(TEXT("NIAGARA_SCALE"), 1.f)));
+			// 세상이 느려진 동안 이펙트도 같이 느려져 뭉개져 보이므로, 보통 속도로 보이게 배율을 보정한다
+			Aura->SetCustomTimeDilation(1.f / SlowScale);
+			AuraComp = Aura;
+		}
 	}
 
 	CounterUntil = Now + Tune(TEXT("COUNTER_SECONDS"), 1.2f);
@@ -464,6 +475,87 @@ void UPerfectDodgeSubsystem::BeginGray(ACharacter* Player, double Now, float Sec
 	GrayEnd = FMath::Max(GrayEnd, Now + Seconds);
 }
 
+// ---------------- 몸 빛 + 구체 ----------------
+
+void UPerfectDodgeSubsystem::BeginDodgeBody(ACharacter* Player, double Now, float Seconds, const FLinearColor& Color)
+{
+	// 몸 빛: 잔상을 매 프레임 겹쳐서 몸이 빛나 보이게
+	GlowPlayer = Player;
+	BodyGlowColor = Color;
+	BodyGlowUntil = Now + Seconds;
+
+	// 진짜 몸과 무기를 숨긴다 (HiddenInGame: 잔상이 무기를 복사할 때 보이는 것으로 인식하도록 Visible은 그대로 둔다)
+	// 대신 이번 프레임에 푸른 복사본을 바로 만들어 한 프레임도 비지 않게 한다
+	if (!bBodyHidden && Player && Player->GetMesh())
+	{
+		if (UDashAfterimageComponent* Ghost = Player->FindComponentByClass<UDashAfterimageComponent>())
+		{
+			Ghost->SpawnGhostEx(BodyGlowColor, 0.95f, 0.15f, false);
+			LastBodyGhost = Now;
+			USkeletalMeshComponent* Mesh = Player->GetMesh();
+			Mesh->SetHiddenInGame(true, false);
+			HiddenMesh = Mesh;
+			HiddenWeapons.Reset();
+			TArray<UStaticMeshComponent*> Weapons;
+			Player->GetComponents<UStaticMeshComponent>(Weapons);
+			for (UStaticMeshComponent* W : Weapons)
+			{
+				if (W && W->IsAttachedTo(Mesh) && !W->bHiddenInGame)
+				{
+					W->SetHiddenInGame(true, false);
+					HiddenWeapons.Add(W);
+				}
+			}
+			bBodyHidden = true;
+		}
+	}
+}
+
+void UPerfectDodgeSubsystem::RestoreBody()
+{
+	if (!bBodyHidden)
+	{
+		return;
+	}
+	if (USkeletalMeshComponent* Mesh = HiddenMesh.Get())
+	{
+		Mesh->SetHiddenInGame(false, false);
+	}
+	for (const TWeakObjectPtr<UStaticMeshComponent>& W : HiddenWeapons)
+	{
+		if (UStaticMeshComponent* Comp = W.Get())
+		{
+			Comp->SetHiddenInGame(false, false);
+		}
+	}
+	HiddenWeapons.Reset();
+	HiddenMesh = nullptr;
+	bBodyHidden = false;
+	if (UNiagaraComponent* Aura = AuraComp.Get())
+	{
+		Aura->Deactivate();
+	}
+	AuraComp = nullptr;
+}
+
+void UPerfectDodgeSubsystem::UpdateDodgeBody(double Now)
+{
+	ACharacter* P = GlowPlayer.Get();
+	if (P && Now < BodyGlowUntil)
+	{
+		// 매 프레임 복사본을 새로 만들어, 몸 자리는 푸른 몸이 채우고 지나간 자리엔 잔상이 꼬리처럼 남게 한다
+		if (UDashAfterimageComponent* Ghost = P->FindComponentByClass<UDashAfterimageComponent>())
+		{
+			Ghost->SpawnGhostEx(BodyGlowColor, 0.95f, 0.15f, false);
+		}
+		LastBodyGhost = Now;
+	}
+	else
+	{
+		RestoreBody();
+	}
+}
+
 // ---------------- 효과 유지/해제 ----------------
 
 void UPerfectDodgeSubsystem::UpdateEffects(ACharacter* InBoss, double Now)
@@ -473,7 +565,8 @@ void UPerfectDodgeSubsystem::UpdateEffects(ACharacter* InBoss, double Now)
 	{
 		UAnimMontage* M = nullptr;
 		float Pos = 0.f;
-		const bool bSameAttack = InBoss && GetBossAttack(InBoss, M, Pos) && M == InvulnMontage.Get();
+		const TArray<FHitWin>* Wins = nullptr;
+		const bool bSameAttack = InBoss && GetBossAttack(InBoss, M, Pos, Wins) && M == InvulnMontage.Get();
 		if (!bSameAttack || Pos > InvulnEndPos || Now > InvulnCapSeconds)
 		{
 			EndInvuln();
@@ -493,20 +586,6 @@ void UPerfectDodgeSubsystem::UpdateEffects(ACharacter* InBoss, double Now)
 		else
 		{
 			P->CustomTimeDilation = bStillOurs ? Tune(TEXT("PLAYER_RATE"), 1.f) / SlowScale : 1.f;
-		}
-	}
-
-	// 플레이어 몸 빛: 서서히 꺼진다
-	if (bPlayerGlowOn)
-	{
-		if (Now >= PlayerGlowEnd || !PlayerGlowMesh.IsValid() || !PlayerGlowMid)
-		{
-			EndPlayerGlow();
-		}
-		else
-		{
-			const float T = float((Now - PlayerGlowStart) / FMath::Max(PlayerGlowEnd - PlayerGlowStart, 0.01));
-			PlayerGlowMid->SetScalarParameterValue(OpacityParam, Tune(TEXT("PLAYER_GLOW_OPACITY"), 0.75f) * (1.f - T * T));
 		}
 	}
 
@@ -551,8 +630,51 @@ void UPerfectDodgeSubsystem::EndInvuln()
 	{
 		P->SetCanBeDamaged(bPrevCanBeDamaged);
 	}
+	RestoreTraceTypes();
 	InvulnPlayer = nullptr;
 	InvulnMontage = nullptr;
+}
+
+// 무적 동안 캡슐·메시·Hurtbox의 오브젝트 타입을 보스 트레이스가 찾지 않는 종류(Destructible)로 바꿔 둔다.
+// 바닥·벽은 모든 종류를 막는 설정이라 이동은 그대로다.
+void UPerfectDodgeSubsystem::HideFromTraces(ACharacter* Player)
+{
+	if (!Player || SwappedTypes.Num() > 0)
+	{
+		return;
+	}
+	TArray<UPrimitiveComponent*> Comps;
+	Player->GetComponents<UPrimitiveComponent>(Comps);
+	for (UPrimitiveComponent* C : Comps)
+	{
+		if (!C)
+		{
+			continue;
+		}
+		const bool bIsBody = C == Player->GetCapsuleComponent() || C == Player->GetMesh();
+		const bool bIsHurtbox = C->GetName().Contains(TEXT("Hurtbox"));
+		if (!bIsBody && !bIsHurtbox)
+		{
+			continue;
+		}
+		FSwappedType S;
+		S.Comp = C;
+		S.Prev = C->GetCollisionObjectType();
+		SwappedTypes.Add(S);
+		C->SetCollisionObjectType(ECC_Destructible);
+	}
+}
+
+void UPerfectDodgeSubsystem::RestoreTraceTypes()
+{
+	for (const FSwappedType& S : SwappedTypes)
+	{
+		if (UPrimitiveComponent* C = S.Comp.Get())
+		{
+			C->SetCollisionObjectType(S.Prev);
+		}
+	}
+	SwappedTypes.Reset();
 }
 
 void UPerfectDodgeSubsystem::EndSlow()
@@ -639,10 +761,15 @@ bool UPerfectDodgeSubsystem::TryShadowStep(ACharacter* Player)
 		StepSeconds = FMath::Max(Tune(TEXT("STEP_SECONDS"), 0.12f), 0.01f);
 	}
 
-	const float StepFxSeconds = Tune(TEXT("STEP_GRAY_SECONDS"), 0.6f);
-	BeginGray(Player, Now, StepFxSeconds);
-	BeginStepFx(Player, Now, StepFxSeconds);
-	ShowLabel(Player->GetActorLocation() + FVector(0.f, 0.f, 120.f), TEXT("그림자 밟기"), FLinearColor(0.7f, 0.45f, 1.f, 1.f));
+	// 연출: 흑백 + 속도선·어두운 가장자리·시야각 + 검은 그림자 연기 + 글자 (번개·보라 구체는 뺌: 포커싱이 흐트러진다는 사용자 판단)
+	const float FxSeconds = Tune(TEXT("STEP_FX_SECONDS"), 1.3f);
+	BeginGray(Player, Now, FxSeconds);
+	BeginStepFx(Player, Now, FxSeconds);
+	ShowLabel(Player->GetActorLocation() + FVector(0.f, 0.f, 120.f), TEXT("그림자 밟기"), FLinearColor(0.95f, 0.95f, 0.97f, 1.f), FLinearColor(0.05f, 0.05f, 0.08f, 0.95f));
+	if (UDamageFloaterSubsystem* Floater = GetWorld() ? GetWorld()->GetSubsystem<UDamageFloaterSubsystem>() : nullptr)
+	{
+		Floater->ShowShadowSmoke(Player->GetActorLocation() + FVector(0.f, 0.f, 40.f), FxSeconds);
+	}
 
 	// 디버프: 보스 행동 속도 감소 + 받는 피해 증가
 	DebuffBoss = B;
@@ -678,12 +805,14 @@ void UPerfectDodgeSubsystem::UpdateStep(double Now)
 	if (T >= 1.f)
 	{
 		bStepping = false;
+		ShakeKickAt = Now;   // 파고든 순간 카메라가 한 번 더 크게 흔들림
 		// 다 파고든 순간 보스 몸에 흰 섬광
 		if (ACharacter* B = Boss.Get())
 		{
 			if (UDamageFloaterSubsystem* Floater = GetWorld() ? GetWorld()->GetSubsystem<UDamageFloaterSubsystem>() : nullptr)
 			{
-				Floater->ShowCrossFlare(B->GetActorLocation() + FVector(0.f, 0.f, 40.f), FLinearColor(1.f, 0.95f, 0.85f, 1.f), 0.3f);
+				const FVector At = B->GetActorLocation() + FVector(0.f, 0.f, 40.f);
+				Floater->ShowCrossFlare(At, FLinearColor(1.f, 0.95f, 0.85f, 1.f), 0.3f);
 			}
 		}
 	}
@@ -699,15 +828,20 @@ void UPerfectDodgeSubsystem::BeginStepFx(ACharacter* Player, double Now, float S
 	if (!bStepFxOn)
 	{
 		BaseFov = Cam->FieldOfView;
+		BaseCamLoc = Cam->GetRelativeLocation();
+		BaseCamRot = Cam->GetRelativeRotation();
 		bPrevVignetteOverride = Cam->PostProcessSettings.bOverride_VignetteIntensity;
 		PrevVignette = Cam->PostProcessSettings.VignetteIntensity;
+		bPrevBlurOverride = Cam->PostProcessSettings.bOverride_MotionBlurAmount;
+		PrevBlur = Cam->PostProcessSettings.MotionBlurAmount;
 	}
 	StepFxCamera = Cam;
 	bStepFxOn = true;
 	StepFxStart = Now;
 	StepFxEnd = Now + Seconds;
+	ShakeKickAt = 0.0;
 
-	// 화면 바깥에서 가운데로 몰리는 흰 속도선
+	// 화면 바깥에서 가운데로 몰리는 흰 속도선과 검은 그림자 줄기
 	if (UDamageFloaterSubsystem* Floater = GetWorld() ? GetWorld()->GetSubsystem<UDamageFloaterSubsystem>() : nullptr)
 	{
 		Floater->ShowSpeedLines(Seconds);
@@ -730,9 +864,23 @@ void UPerfectDodgeSubsystem::UpdateStepFx(double Now)
 	// 확 들어갔다가 서서히 빠진다: 앞 15%에서 최대, 그 뒤로 줄어듦
 	const float Amount = T < 0.15f ? T / 0.15f : 1.f - FMath::Square((T - 0.15f) / 0.85f);
 
-	Cam->SetFieldOfView(BaseFov + Tune(TEXT("STEP_FOV_PUNCH"), 12.f) * Amount);
+	// 시야각은 줄여서(음수) 보스 쪽으로 확 당겨지는 느낌을 준다
+	Cam->SetFieldOfView(BaseFov + Tune(TEXT("STEP_FOV_PUNCH"), -8.f) * Amount);
+
+	// 카메라 흔들림: 시작과 파고든 순간(ShakeKickAt)에 각각 1에서 시작해 제곱으로 가라앉는다
+	const double ShakeSec = FMath::Max(Tune(TEXT("STEP_SHAKE_SECONDS"), 0.5f), 0.05f);
+	const float E1 = FMath::Square(FMath::Clamp(1.f - float((Now - StepFxStart) / ShakeSec), 0.f, 1.f));
+	const float E2 = ShakeKickAt > 0.0 ? FMath::Square(FMath::Clamp(1.f - float((Now - ShakeKickAt) / ShakeSec), 0.f, 1.f)) : 0.f;
+	const float Env = FMath::Max(E1, E2);
+	const float RotAmp = Tune(TEXT("STEP_SHAKE_ROT"), 1.2f) * Env;
+	const float LocAmp = Tune(TEXT("STEP_SHAKE_LOC"), 2.5f) * Env;
+	const float Tm = float(Now) * 31.f;
+	Cam->SetRelativeLocation(BaseCamLoc + FVector(FMath::PerlinNoise1D(Tm + 1.7f), FMath::PerlinNoise1D(Tm + 20.3f), FMath::PerlinNoise1D(Tm + 41.9f)) * LocAmp);
+	Cam->SetRelativeRotation(BaseCamRot + FRotator(FMath::PerlinNoise1D(Tm + 63.1f) * RotAmp, FMath::PerlinNoise1D(Tm + 84.7f) * RotAmp, FMath::PerlinNoise1D(Tm + 105.3f) * RotAmp * 1.5f));
 	Cam->PostProcessSettings.bOverride_VignetteIntensity = true;
 	Cam->PostProcessSettings.VignetteIntensity = FMath::Lerp(PrevVignette, Tune(TEXT("STEP_VIGNETTE"), 1.6f), Amount);
+	Cam->PostProcessSettings.bOverride_MotionBlurAmount = true;
+	Cam->PostProcessSettings.MotionBlurAmount = FMath::Lerp(PrevBlur, 1.f, Amount);
 }
 
 void UPerfectDodgeSubsystem::EndStepFx()
@@ -745,19 +893,23 @@ void UPerfectDodgeSubsystem::EndStepFx()
 	if (UCameraComponent* Cam = StepFxCamera.Get())
 	{
 		Cam->SetFieldOfView(BaseFov);
+		Cam->SetRelativeLocation(BaseCamLoc);
+		Cam->SetRelativeRotation(BaseCamRot);
 		Cam->PostProcessSettings.bOverride_VignetteIntensity = bPrevVignetteOverride;
 		Cam->PostProcessSettings.VignetteIntensity = PrevVignette;
+		Cam->PostProcessSettings.bOverride_MotionBlurAmount = bPrevBlurOverride;
+		Cam->PostProcessSettings.MotionBlurAmount = PrevBlur;
 	}
 	StepFxCamera = nullptr;
 }
 
 // ---------------- 표시 ----------------
 
-void UPerfectDodgeSubsystem::ShowLabel(const FVector& Location, const FString& Text, const FLinearColor& Color) const
+void UPerfectDodgeSubsystem::ShowLabel(const FVector& Location, const FString& Text, const FLinearColor& Color, const FLinearColor& Outline) const
 {
 	if (UDamageFloaterSubsystem* Floater = GetWorld() ? GetWorld()->GetSubsystem<UDamageFloaterSubsystem>() : nullptr)
 	{
-		Floater->ShowLabel(Location, Text, Color);
+		Floater->ShowLabel(Location, Text, Color, Outline);
 	}
 }
 

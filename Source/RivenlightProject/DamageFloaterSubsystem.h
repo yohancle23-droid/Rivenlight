@@ -5,7 +5,10 @@
 #include "DamageFloaterSubsystem.generated.h"
 
 class SConstraintCanvas;
+class SPerfectDodgeKey;
 class SWidget;
+class UTexture2D;
+struct FSlateBrush;
 
 // 맞힌 자리에 데미지 숫자를 띄운다 (T-27).
 // 에셋 없이 C++로 화면 위에 글자를 그린다. 글꼴은 엔진에 들어 있는 Roboto Black Italic.
@@ -23,16 +26,26 @@ public:
 	void ShowDamage(FVector WorldLocation, float Damage, bool bCritical);
 
 	// WorldLocation 위에 글자를 띄운다 (극한 회피, 그림자 밟기 같은 이름). 한글 글꼴 사용 (T-39)
-	void ShowLabel(FVector WorldLocation, const FString& Text, FLinearColor Color);
+	void ShowLabel(FVector WorldLocation, const FString& Text, FLinearColor Color, FLinearColor OutlineColor);
 
 	// WorldLocation에 화면을 가로지르는 십자 섬광을 그린다 (보스 공격 전조, T-39)
-	void ShowCrossFlare(FVector WorldLocation, FLinearColor Color, float LifeSeconds);
+	void ShowCrossFlare(FVector WorldLocation, FLinearColor Color, float LifeSeconds, bool bHorizontalOnly = false);
+
+	// WorldLocation에서 사방으로 퍼지는 전기 번개 줄기 (극한 회피·그림자 밟기, T-39)
+	void ShowLightning(FVector WorldLocation, FLinearColor Color, float LifeSeconds);
 
 	// WorldLocation(발밑)에 바닥처럼 납작한 고리가 퍼진다 (극한 회피, T-39)
-	void ShowRing(FVector WorldLocation, FLinearColor Color, float LifeSeconds);
+	void ShowRing(FVector WorldLocation, FLinearColor Color, float LifeSeconds, bool bUpright = false);
 
 	// 화면 전체에 바깥에서 가운데로 몰리는 흰 속도선 (그림자 밟기, T-39)
 	void ShowSpeedLines(float LifeSeconds);
+
+	// 화면 오른쪽 아래에 극한 회피 키(Left Shift) 아이콘이 항상 떠 있고, 이 함수를 부르면 LifeSeconds초 동안
+	// 밝게 깜빡인다. "지금 눌러라"는 극한 회피 신호 (T-39). 아이콘 파일: Content/UI/Icons/Key_LeftShift.png
+	void ShowDashPrompt(float LifeSeconds);
+
+	// 그림자 밟기: 캐릭터 둘레와 화면 가장자리에 검은 그림자 연기가 피어오른다 (T-39)
+	void ShowShadowSmoke(FVector WorldLocation, float LifeSeconds);
 
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
@@ -72,4 +85,12 @@ private:
 	TSharedPtr<SConstraintCanvas> Canvas;
 
 	bool EnsureCanvas();
+
+	// 극한 회피 키 아이콘 (항상 표시)
+	void EnsureKeyIcon();
+	TSharedPtr<SPerfectDodgeKey> KeyIcon;
+	TSharedPtr<FSlateBrush> KeyBrush;
+	UPROPERTY()
+	TObjectPtr<UTexture2D> KeyTexture;
+	bool bKeyIconFailed = false;
 };

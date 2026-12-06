@@ -1,15 +1,22 @@
 #include "DamageFloaterSubsystem.h"
 
 #include "Blueprint/WidgetLayoutLibrary.h"
+#include "Engine/Texture2D.h"
+#include "ImageUtils.h"
+#include "Styling/SlateBrush.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformTime.h"
 #include "Math/RandomStream.h"
 #include "Misc/App.h"
+#include "HAL/PlatformMisc.h"
 #include "Misc/Paths.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Rendering/SlateRenderer.h"
 #include "Widgets/Layout/SConstraintCanvas.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SLeafWidget.h"
@@ -142,12 +149,14 @@ public:
 	{}
 		SLATE_ARGUMENT(FLinearColor, Color)
 		SLATE_ARGUMENT(FVector2D, Size)
+		SLATE_ARGUMENT(bool, HorizontalOnly)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs)
 	{
 		Color = InArgs._Color;
 		Size = InArgs._Size;
+		bHorizontalOnly = InArgs._HorizontalOnly;
 	}
 
 	virtual FVector2D ComputeDesiredSize(float) const override
@@ -204,10 +213,13 @@ public:
 		// 가로선은 길게, 세로선은 짧게. 바깥 번짐 + 가운데 밝은 심
 		AddLine(FVector2f(1.f, 0.f), Local.X * 0.5f, 14.f, Glow);
 		AddLine(FVector2f(1.f, 0.f), Local.X * 0.5f, 2.5f, Core);
-		AddLine(FVector2f(0.f, 1.f), Local.Y * 0.5f, 12.f, Glow);
-		AddLine(FVector2f(0.f, 1.f), Local.Y * 0.5f, 2.f, Core);
-		// 가운데 빛 덩어리
-		AddLine(FVector2f(1.f, 0.f), 40.f, 40.f, Glow);
+		if (!bHorizontalOnly)
+		{
+			AddLine(FVector2f(0.f, 1.f), Local.Y * 0.5f, 12.f, Glow);
+			AddLine(FVector2f(0.f, 1.f), Local.Y * 0.5f, 2.f, Core);
+			// 가운데 빛 덩어리
+			AddLine(FVector2f(1.f, 0.f), 40.f, 40.f, Glow);
+		}
 
 		FSlateDrawElement::MakeCustomVerts(OutDrawElements, LayerId, Handle, Verts, Indexes, nullptr, 0, 0);
 		return LayerId;
@@ -216,21 +228,24 @@ public:
 private:
 	FLinearColor Color;
 	FVector2D Size;
+	bool bHorizontalOnly = false;
 };
 
 // 바닥에 누운 것처럼 납작한 고리 (T-39 극한 회피). 크기는 떠 있는 동안 커지고(PopFrom), 두께는 바깥이 진하고 안쪽이 투명
 class SGroundRing : public SLeafWidget
 {
 public:
-	SLATE_BEGIN_ARGS(SGroundRing) : _Color(FLinearColor::White), _Size(FVector2D(360.0, 120.0)) {}
+	SLATE_BEGIN_ARGS(SGroundRing) : _Color(FLinearColor::White), _Size(FVector2D(360.0, 120.0)), _InnerRatio(0.72f) {}
 		SLATE_ARGUMENT(FLinearColor, Color)
 		SLATE_ARGUMENT(FVector2D, Size)
+		SLATE_ARGUMENT(float, InnerRatio)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs)
 	{
 		Color = InArgs._Color;
 		Size = InArgs._Size;
+		InnerRatioValue = InArgs._InnerRatio;
 	}
 
 	virtual FVector2D ComputeDesiredSize(float) const override
@@ -264,8 +279,8 @@ public:
 		const FColor Edge = EdgeLin.ToFColor(true);
 
 		constexpr int32 Segs = 48;
-		constexpr float InnerR = 0.72f;  // 안쪽 테두리 (투명)
-		constexpr float MidR = 0.93f;    // 가장 진한 곳
+		const float InnerR = InnerRatioValue;                       // 안쪽 테두리 (투명)
+		const float MidR = FMath::Lerp(InnerRatioValue, 1.f, 0.75f); // 가장 진한 곳
 		TArray<FSlateVertex> Verts;
 		TArray<SlateIndex> Indexes;
 		for (int32 i = 0; i <= Segs; ++i)
@@ -289,6 +304,94 @@ public:
 private:
 	FLinearColor Color;
 	FVector2D Size;
+	float InnerRatioValue = 0.72f;
+};
+
+// 가운데에서 사방으로 뻗는 들쭉날쭉한 전기 줄기 (T-39). 그릴 때마다 모양을 바꿔서 깜빡이는 전기처럼 보이게 한다
+class SLightning : public SLeafWidget
+{
+public:
+	SLATE_BEGIN_ARGS(SLightning) : _Color(FLinearColor::White), _Size(FVector2D(760.0, 560.0)), _Salt(0) {}
+		SLATE_ARGUMENT(FLinearColor, Color)
+		SLATE_ARGUMENT(FVector2D, Size)
+		SLATE_ARGUMENT(int32, Salt)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs)
+	{
+		Color = InArgs._Color;
+		Size = InArgs._Size;
+		Salt = InArgs._Salt;
+	}
+
+	virtual FVector2D ComputeDesiredSize(float) const override
+	{
+		return Size;
+	}
+
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override
+	{
+		const FSlateBrush* White = FCoreStyle::Get().GetBrush("GenericWhiteBox");
+		const FSlateResourceHandle Handle = White->GetRenderingResource();
+		FVector2f UV(0.5f, 0.5f);
+		if (const FSlateShaderResourceProxy* Proxy = Handle.GetResourceProxy())
+		{
+			UV = Proxy->StartUV + Proxy->SizeUV * 0.5f;
+		}
+		const FSlateRenderTransform& Xf = AllottedGeometry.GetAccumulatedRenderTransform();
+		const FVector2f Local = FVector2f(AllottedGeometry.GetLocalSize());
+		const FVector2f Center = Local * 0.5f;
+		const FLinearColor Tint = InWidgetStyle.GetColorAndOpacityTint();
+
+		// 초당 약 18번 모양을 바꾼다
+		FRandomStream Rand(int32(FPlatformTime::Seconds() * 18.0) * 7919 + Salt);
+
+		TArray<FSlateVertex> Verts;
+		TArray<SlateIndex> Indexes;
+		auto AddSeg = [&](const FVector2f& A, const FVector2f& B, float Half, const FLinearColor& C)
+		{
+			const FVector2f Dir = (B - A).GetSafeNormal();
+			const FVector2f Perp(-Dir.Y, Dir.X);
+			const FColor Col = (C * Tint).ToFColor(true);
+			const SlateIndex Base = SlateIndex(Verts.Num());
+			Verts.Add(FSlateVertex::Make(Xf, A + Perp * Half, UV, UV, Col));
+			Verts.Add(FSlateVertex::Make(Xf, A - Perp * Half, UV, UV, Col));
+			Verts.Add(FSlateVertex::Make(Xf, B - Perp * Half, UV, UV, Col));
+			Verts.Add(FSlateVertex::Make(Xf, B + Perp * Half, UV, UV, Col));
+			Indexes.Append({ Base, SlateIndex(Base + 1), SlateIndex(Base + 2), Base, SlateIndex(Base + 2), SlateIndex(Base + 3) });
+		};
+
+		FLinearColor Glow = Color;
+		Glow.A = 0.35f;
+		FLinearColor Core = FMath::Lerp(Color, FLinearColor::White, 0.7f);
+		Core.A = 1.f;
+
+		constexpr int32 Bolts = 7;
+		constexpr int32 Segs = 8;
+		const float MaxLen = FMath::Min(Local.X, Local.Y) * 0.5f;
+		for (int32 b = 0; b < Bolts; ++b)
+		{
+			float Angle = Rand.FRandRange(0.f, 2.f * PI);
+			const float Len = MaxLen * Rand.FRandRange(0.45f, 1.f);
+			FVector2f P = Center;
+			for (int32 s = 0; s < Segs; ++s)
+			{
+				Angle += Rand.FRandRange(-0.45f, 0.45f);
+				const FVector2f Next = P + FVector2f(FMath::Cos(Angle), FMath::Sin(Angle)) * (Len / Segs);
+				AddSeg(P, Next, 5.f, Glow);
+				AddSeg(P, Next, 1.6f, Core);
+				P = Next;
+			}
+		}
+		FSlateDrawElement::MakeCustomVerts(OutDrawElements, LayerId, Handle, Verts, Indexes, nullptr, 0, 0);
+		return LayerId;
+	}
+
+private:
+	FLinearColor Color;
+	FVector2D Size;
+	int32 Salt = 0;
 };
 
 // 화면 바깥에서 가운데로 몰려 들어오는 흰 속도선 (T-39 그림자 밟기). 그릴 때마다 시간에 맞춰 선이 안쪽으로 움직인다
@@ -313,6 +416,12 @@ public:
 			L.Length = Rand.FRandRange(0.12f, 0.3f);  // 화면 대각선 반 길이 대비
 			L.Width = Rand.FRandRange(1.f, 3.5f);
 			L.Alpha = Rand.FRandRange(0.35f, 0.8f);
+			L.bDark = (i % 3) == 0;                  // 셋 중 하나는 검은 그림자 줄기 (굵고 길게)
+			if (L.bDark)
+			{
+				L.Width *= 3.f;
+				L.Length *= 1.5f;
+			}
 			Lines.Add(L);
 		}
 	}
@@ -352,8 +461,9 @@ public:
 			const FVector2f Dir(FMath::Cos(L.Angle), FMath::Sin(L.Angle));
 			const FVector2f Across(-Dir.Y, Dir.X);
 
-			FLinearColor CIn(1.f, 1.f, 1.f, 0.f);
-			FLinearColor COut(1.f, 1.f, 1.f, L.Alpha * Opacity);
+			const float V = L.bDark ? 0.02f : 1.f;
+			FLinearColor CIn(V, V, V, 0.f);
+			FLinearColor COut(V, V, V, L.Alpha * Opacity * (L.bDark ? 0.85f : 1.f));
 			const FColor In = CIn.ToFColor(true);
 			const FColor Out = COut.ToFColor(true);
 
@@ -379,10 +489,299 @@ private:
 		float Length = 0.2f;
 		float Width = 2.f;
 		float Alpha = 0.5f;
+		bool bDark = false;
 	};
 	TArray<FLine> Lines;
 	double Start = 0.0;
 	float Life = 0.5f;
+};
+
+// 극한 회피 키(Left Shift) 아이콘 (T-39). 항상 화면 오른쪽 아래에 떠 있고, 극한 회피 타이밍에만 밝게 깜빡인다.
+// 그림은 사용자가 그려 준 이미지(Content/UI/Icons/Key_LeftShift.png)를 그대로 쓴다.
+class SPerfectDodgeKey : public SLeafWidget
+{
+public:
+	SLATE_BEGIN_ARGS(SPerfectDodgeKey) : _Brush(nullptr) {}
+		SLATE_ARGUMENT(const FSlateBrush*, Brush)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs)
+	{
+		Brush = InArgs._Brush;
+	}
+
+	// 지금부터 Seconds초 동안 밝게 깜빡인다
+	void ActivateFor(float Seconds)
+	{
+		ActiveStart = FPlatformTime::Seconds();
+		ActiveUntil = ActiveStart + FMath::Max(Seconds, 0.1f);
+	}
+
+	virtual FVector2D ComputeDesiredSize(float) const override
+	{
+		return FVector2D(170.0, 190.0);
+	}
+
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override
+	{
+		if (!Brush)
+		{
+			return LayerId;
+		}
+		const double Now = FPlatformTime::Seconds();
+		// 켜짐 정도 0~1: 0.08초에 켜지고 끝나기 0.12초 전부터 꺼진다
+		const float Act = Now < ActiveUntil
+			? FMath::Min(FMath::Clamp(float((Now - ActiveStart) / 0.08), 0.f, 1.f), FMath::Clamp(float((ActiveUntil - Now) / 0.12), 0.f, 1.f))
+			: 0.f;
+		const float Pulse = 0.5f + 0.5f * FMath::Sin(float(Now) * 18.f);
+
+		const FVector2f Local = FVector2f(AllottedGeometry.GetLocalSize());
+		const FVector2f IconSize(150.f, 166.f);
+		const FVector2f Center(Local.X * 0.5f, Local.Y * 0.5f);
+
+		// 켜졌을 때 아이콘 뒤에 주황 육각 고리가 번진다
+		if (Act > 0.01f)
+		{
+			const FSlateBrush* White = FCoreStyle::Get().GetBrush("GenericWhiteBox");
+			const FSlateResourceHandle Handle = White->GetRenderingResource();
+			FVector2f UV(0.5f, 0.5f);
+			if (const FSlateShaderResourceProxy* Proxy = Handle.GetResourceProxy())
+			{
+				UV = Proxy->StartUV + Proxy->SizeUV * 0.5f;
+			}
+			const FSlateRenderTransform& Xf = AllottedGeometry.GetAccumulatedRenderTransform();
+			const FVector2f HexCenter(Center.X, Center.Y - 8.f);
+			TArray<FSlateVertex> Verts;
+			TArray<SlateIndex> Indexes;
+			auto Hex = [&](int32 i, float Radius)
+			{
+				const float A = PI / 3.f * float(i) + PI / 6.f;
+				return HexCenter + FVector2f(FMath::Cos(A), FMath::Sin(A)) * Radius;
+			};
+			auto Add = [&](const FVector2f& P, const FLinearColor& Col)
+			{
+				Verts.Add(FSlateVertex::Make(Xf, P, UV, UV, Col.ToFColor(true)));
+				return SlateIndex(Verts.Num() - 1);
+			};
+			const float RIn = 50.f + 6.f * Pulse;
+			const FLinearColor Inner(1.f, 0.62f, 0.15f, (0.55f + 0.4f * Pulse) * Act);
+			const FLinearColor Outer(1.f, 0.55f, 0.1f, 0.f);
+			for (int32 i = 0; i < 6; ++i)
+			{
+				const SlateIndex A = Add(Hex(i, RIn), Inner);
+				const SlateIndex B = Add(Hex(i, RIn + 34.f), Outer);
+				const SlateIndex D = Add(Hex(i + 1, RIn), Inner);
+				const SlateIndex E = Add(Hex(i + 1, RIn + 34.f), Outer);
+				Indexes.Append({ A, B, D, D, B, E });
+			}
+			FSlateDrawElement::MakeCustomVerts(OutDrawElements, LayerId, Handle, Verts, Indexes, nullptr, 0, 0);
+		}
+
+		// 아이콘: 평소엔 살짝 어둡게, 켜지면 밝게 + 살짝 커졌다 줄었다
+		const float Scale = 1.f + Act * (0.04f + 0.06f * Pulse);
+		const FVector2f Offset = Center - IconSize * Scale * 0.5f;
+		const float Dim = 0.6f + 0.4f * Act;
+		FSlateDrawElement::MakeBox(OutDrawElements, LayerId + 1,
+			AllottedGeometry.ToPaintGeometry(IconSize, FSlateLayoutTransform(Scale, Offset)),
+			Brush, ESlateDrawEffect::None, FLinearColor(Dim, Dim, Dim, 0.7f + 0.3f * Act));
+		return LayerId + 1;
+	}
+
+private:
+	const FSlateBrush* Brush = nullptr;
+	double ActiveStart = 0.0;
+	double ActiveUntil = 0.0;
+};
+
+// 검은 그림자 연기 (T-39 그림자 밟기). 부드러운 검은 덩이들이 피어오르며 번졌다가 사라진다. 그림 파일 없이 코드로 그린다.
+//   bScreenEdges=false: 캐릭터 둘레(위젯 가운데 근처)에 퍼지는 연기
+//   bScreenEdges=true : 화면 가장자리에서 안쪽으로 밀려드는 연기 (가운데는 비움)
+class SShadowSmoke : public SLeafWidget
+{
+public:
+	SLATE_BEGIN_ARGS(SShadowSmoke) : _LifeSeconds(1.f), _bScreenEdges(false) {}
+		SLATE_ARGUMENT(float, LifeSeconds)
+		SLATE_ARGUMENT(bool, bScreenEdges)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs)
+	{
+		Life = FMath::Max(InArgs._LifeSeconds, 0.2f);
+		bScreen = InArgs._bScreenEdges;
+		Start = FPlatformTime::Seconds();
+		FRandomStream Rand(FMath::Rand());
+		const int32 Count = bScreen ? 22 : 14;
+		for (int32 i = 0; i < Count; ++i)
+		{
+			FPuff P;
+			P.Angle = bScreen ? (2.f * PI * (float(i) + Rand.FRand()) / float(Count)) : Rand.FRandRange(0.f, 2.f * PI);
+			P.Dist = bScreen ? Rand.FRandRange(0.5f, 0.72f) : Rand.FRandRange(0.f, 0.32f);
+			P.Radius = bScreen ? Rand.FRandRange(0.26f, 0.42f) : Rand.FRandRange(0.16f, 0.3f);
+			P.Delay = Rand.FRandRange(0.f, 0.3f);
+			P.Peak = bScreen ? Rand.FRandRange(0.55f, 0.85f) : Rand.FRandRange(0.6f, 0.9f);
+			P.Drift = FVector2f(Rand.FRandRange(-0.08f, 0.08f), Rand.FRandRange(-0.22f, -0.05f)); // 위로 피어오름
+			Puffs.Add(P);
+		}
+
+		// 화면 전체: 가운데에서 가장자리로 번지는 검은 연기 줄기 (레퍼런스의 화면을 가르는 어두운 연기 결)
+		if (bScreen)
+		{
+			constexpr int32 StreakCount = 40;
+			for (int32 i = 0; i < StreakCount; ++i)
+			{
+				FStreak S;
+				S.Angle = 2.f * PI * (float(i) + Rand.FRand() * 0.9f) / float(StreakCount);
+				S.R0 = Rand.FRandRange(0.12f, 0.45f);
+				S.R1 = S.R0 + Rand.FRandRange(0.55f, 1.0f);
+				S.Width = Rand.FRandRange(0.05f, 0.16f);
+				S.Delay = Rand.FRandRange(0.f, 0.3f);
+				S.Peak = Rand.FRandRange(0.35f, 0.8f);
+				S.Speed = Rand.FRandRange(0.5f, 1.4f);
+				S.Wobble = Rand.FRandRange(-0.08f, 0.08f);
+				Streaks.Add(S);
+			}
+		}
+	}
+
+	virtual FVector2D ComputeDesiredSize(float) const override
+	{
+		return FVector2D(640.0, 480.0);
+	}
+
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override
+	{
+		const FSlateBrush* White = FCoreStyle::Get().GetBrush("GenericWhiteBox");
+		const FSlateResourceHandle Handle = White->GetRenderingResource();
+		FVector2f UV(0.5f, 0.5f);
+		if (const FSlateShaderResourceProxy* Proxy = Handle.GetResourceProxy())
+		{
+			UV = Proxy->StartUV + Proxy->SizeUV * 0.5f;
+		}
+		const FSlateRenderTransform& Xf = AllottedGeometry.GetAccumulatedRenderTransform();
+		const FVector2f Local = FVector2f(AllottedGeometry.GetLocalSize());
+		const FVector2f C = Local * 0.5f;
+		const float Base = FMath::Min(Local.X, Local.Y);
+		const float Age = float(FPlatformTime::Seconds() - Start) / Life;
+
+		TArray<FSlateVertex> Verts;
+		TArray<SlateIndex> Indexes;
+		constexpr int32 Seg = 20;
+		for (const FPuff& P : Puffs)
+		{
+			const float T = FMath::Clamp((Age - P.Delay) / (1.f - P.Delay), 0.f, 1.f);
+			if (T <= 0.f || T >= 1.f)
+			{
+				continue;
+			}
+			// 빠르게 피어올랐다가 천천히 걷힌다
+			const float Env = T < 0.25f ? T / 0.25f : 1.f - (T - 0.25f) / 0.75f;
+			const float Alpha = P.Peak * Env * Env * (3.f - 2.f * Env) * InWidgetStyle.GetColorAndOpacityTint().A;
+			const float R = Base * P.Radius * (0.55f + 0.9f * FMath::Sqrt(T));
+			FVector2f Pos;
+			if (bScreen)
+			{
+				Pos = C + FVector2f(FMath::Cos(P.Angle) * Local.X, FMath::Sin(P.Angle) * Local.Y) * P.Dist;
+				Pos -= (Pos - C).GetSafeNormal() * (T * 0.12f * Base); // 안쪽으로 밀려듦
+			}
+			else
+			{
+				Pos = C + FVector2f(FMath::Cos(P.Angle), FMath::Sin(P.Angle)) * (P.Dist * Base) + P.Drift * (T * Base);
+			}
+			const FColor Center = FLinearColor(0.012f, 0.01f, 0.018f, Alpha).ToFColor(true);
+			const FColor Edge = FLinearColor(0.012f, 0.01f, 0.018f, 0.f).ToFColor(true);
+			const SlateIndex Mid = SlateIndex(Verts.Num());
+			Verts.Add(FSlateVertex::Make(Xf, Pos, UV, UV, Center));
+			for (int32 s = 0; s <= Seg; ++s)
+			{
+				const float A = 2.f * PI * float(s) / float(Seg);
+				Verts.Add(FSlateVertex::Make(Xf, Pos + FVector2f(FMath::Cos(A), FMath::Sin(A)) * R, UV, UV, Edge));
+			}
+			for (int32 s = 0; s < Seg; ++s)
+			{
+				Indexes.Append({ Mid, SlateIndex(Mid + 1 + s), SlateIndex(Mid + 2 + s) });
+			}
+		}
+		// 연기 줄기: 가운데에서 바깥으로 길게 뻗는 끝이 흐린 띠. 가운데 줄이 진하고 옆으로 갈수록 투명
+		if (bScreen)
+		{
+			const float Diag = Local.Size() * 0.5f;
+			for (const FStreak& S : Streaks)
+			{
+				const float T = FMath::Clamp((Age - S.Delay) / (1.f - S.Delay), 0.f, 1.f);
+				if (T <= 0.f || T >= 1.f)
+				{
+					continue;
+				}
+				const float Env = T < 0.2f ? T / 0.2f : 1.f - (T - 0.2f) / 0.8f;
+				const float A = S.Peak * Env * Env * (3.f - 2.f * Env) * InWidgetStyle.GetColorAndOpacityTint().A;
+				const float Ang = S.Angle + S.Wobble * FMath::Sin(T * 7.f + S.Angle * 3.f);
+				const FVector2f Dir(FMath::Cos(Ang), FMath::Sin(Ang));
+				const FVector2f Perp(-Dir.Y, Dir.X);
+				const float Inner = Diag * (S.R0 + 0.3f * T * S.Speed);
+				const float Outer = Diag * (S.R1 + 0.35f * T * S.Speed);
+				const float W0 = Base * S.Width * 0.12f;
+				const float W1 = Base * S.Width * (0.7f + 0.6f * T);
+				const float WMid = (W0 + W1) * 0.5f;
+				const FVector2f PIn = C + Dir * Inner;
+				const FVector2f PMid = C + Dir * (Inner + (Outer - Inner) * 0.35f);
+				const FVector2f POut = C + Dir * Outer;
+				const FColor Solid = FLinearColor(0.02f, 0.017f, 0.015f, A).ToFColor(true);
+				const FColor Soft = FLinearColor(0.02f, 0.017f, 0.015f, A * 0.35f).ToFColor(true);
+				const FColor Clear = FLinearColor(0.02f, 0.017f, 0.015f, 0.f).ToFColor(true);
+				const SlateIndex B = SlateIndex(Verts.Num());
+				Verts.Add(FSlateVertex::Make(Xf, PIn - Perp * W0, UV, UV, Clear));   // B+0
+				Verts.Add(FSlateVertex::Make(Xf, PIn, UV, UV, Clear));                // B+1 (시작은 흐리게)
+				Verts.Add(FSlateVertex::Make(Xf, PIn + Perp * W0, UV, UV, Clear));   // B+2
+				Verts.Add(FSlateVertex::Make(Xf, PMid - Perp * WMid, UV, UV, Clear)); // B+3
+				Verts.Add(FSlateVertex::Make(Xf, PMid, UV, UV, Solid));               // B+4 (가장 진한 줄)
+				Verts.Add(FSlateVertex::Make(Xf, PMid + Perp * WMid, UV, UV, Clear)); // B+5
+				Verts.Add(FSlateVertex::Make(Xf, POut - Perp * W1, UV, UV, Clear));   // B+6
+				Verts.Add(FSlateVertex::Make(Xf, POut, UV, UV, Soft));                // B+7
+				Verts.Add(FSlateVertex::Make(Xf, POut + Perp * W1, UV, UV, Clear));   // B+8
+				for (int32 Row = 0; Row < 2; ++Row)
+				{
+					const SlateIndex L0 = SlateIndex(B + Row * 3), M0 = SlateIndex(B + Row * 3 + 1), R0i = SlateIndex(B + Row * 3 + 2);
+					const SlateIndex L1 = SlateIndex(L0 + 3), M1 = SlateIndex(M0 + 3), R1i = SlateIndex(R0i + 3);
+					Indexes.Append({ L0, M0, M1, L0, M1, L1, M0, R0i, R1i, M0, R1i, M1 });
+				}
+			}
+		}
+
+		if (Verts.Num() > 0)
+		{
+			FSlateDrawElement::MakeCustomVerts(OutDrawElements, LayerId, Handle, Verts, Indexes, nullptr, 0, 0);
+		}
+		return LayerId;
+	}
+
+private:
+	struct FPuff
+	{
+		float Angle = 0.f;
+		float Dist = 0.f;
+		float Radius = 0.2f;
+		float Delay = 0.f;
+		float Peak = 0.7f;
+		FVector2f Drift = FVector2f::ZeroVector;
+	};
+	TArray<FPuff> Puffs;
+	struct FStreak
+	{
+		float Angle = 0.f;
+		float R0 = 0.2f;
+		float R1 = 1.f;
+		float Width = 0.1f;
+		float Delay = 0.f;
+		float Peak = 0.6f;
+		float Speed = 1.f;
+		float Wobble = 0.f;
+	};
+	TArray<FStreak> Streaks;
+	double Start = 0.0;
+	float Life = 1.f;
+	bool bScreen = false;
 };
 
 bool UDamageFloaterSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
@@ -502,7 +901,19 @@ void UDamageFloaterSubsystem::ShowDamage(FVector WorldLocation, float Damage, bo
 	Floaters.Add(F);
 }
 
-void UDamageFloaterSubsystem::ShowLabel(FVector WorldLocation, const FString& Text, FLinearColor Color)
+// 글자용 한글 글꼴: 이 PC에 설치된 Paperlogy SemiBold를 쓰고, 없으면 엔진에 들어 있는 DroidSansFallback
+static FString FindLabelFontPath()
+{
+	const FString Local = FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"));
+	const FString Paper = Local / TEXT("Microsoft/Windows/Fonts/Paperlogy-6SemiBold.ttf");
+	if (FPaths::FileExists(Paper))
+	{
+		return Paper;
+	}
+	return FPaths::EngineContentDir() / TEXT("Slate/Fonts/DroidSansFallback.ttf");
+}
+
+void UDamageFloaterSubsystem::ShowLabel(FVector WorldLocation, const FString& Text, FLinearColor Color, FLinearColor OutlineColor)
 {
 	if (!EnsureCanvas())
 	{
@@ -517,10 +928,10 @@ void UDamageFloaterSubsystem::ShowLabel(FVector WorldLocation, const FString& Te
 	F->PopFrom = 1.8f;
 	F->PopTime = 0.1f;
 
-	// Roboto에는 한글이 없어서 엔진에 들어 있는 DroidSansFallback을 쓴다
-	FSlateFontInfo Font(FPaths::EngineContentDir() / TEXT("Slate/Fonts/DroidSansFallback.ttf"), 40);
-	Font.OutlineSettings.OutlineSize = 3;
-	Font.OutlineSettings.OutlineColor = FLinearColor(0.f, 0.f, 0.f, 0.9f);
+	// Roboto에는 한글이 없어서 한글 글꼴을 따로 쓴다. 테두리에 색을 입혀 빛나는 글자처럼 보이게
+	FSlateFontInfo Font(FindLabelFontPath(), 54);
+	Font.OutlineSettings.OutlineSize = 4;
+	Font.OutlineSettings.OutlineColor = OutlineColor;
 
 	TSharedRef<SWidget> Root = SNew(STextBlock)
 		.Text(FText::FromString(Text))
@@ -549,7 +960,7 @@ void UDamageFloaterSubsystem::ShowLabel(FVector WorldLocation, const FString& Te
 	Floaters.Add(F);
 }
 
-void UDamageFloaterSubsystem::ShowCrossFlare(FVector WorldLocation, FLinearColor Color, float LifeSeconds)
+void UDamageFloaterSubsystem::ShowCrossFlare(FVector WorldLocation, FLinearColor Color, float LifeSeconds, bool bHorizontalOnly)
 {
 	if (!EnsureCanvas())
 	{
@@ -565,7 +976,7 @@ void UDamageFloaterSubsystem::ShowCrossFlare(FVector WorldLocation, FLinearColor
 	F->PopTime = 0.2f;
 	F->bNoStack = true;
 
-	TSharedRef<SWidget> Root = SNew(SCrossFlare).Color(Color).Size(FVector2D(1600.0, 800.0));
+	TSharedRef<SWidget> Root = SNew(SCrossFlare).Color(Color).Size(FVector2D(1600.0, 800.0)).HorizontalOnly(bHorizontalOnly);
 	Root->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
 	Root->SetVisibility(EVisibility::Collapsed);
 	F->Widget = Root;
@@ -589,7 +1000,7 @@ void UDamageFloaterSubsystem::ShowCrossFlare(FVector WorldLocation, FLinearColor
 	Floaters.Add(F);
 }
 
-void UDamageFloaterSubsystem::ShowRing(FVector WorldLocation, FLinearColor Color, float LifeSeconds)
+void UDamageFloaterSubsystem::ShowRing(FVector WorldLocation, FLinearColor Color, float LifeSeconds, bool bUpright)
 {
 	if (!EnsureCanvas())
 	{
@@ -605,7 +1016,7 @@ void UDamageFloaterSubsystem::ShowRing(FVector WorldLocation, FLinearColor Color
 	F->PopTime = 1.f;
 	F->bNoStack = true;
 
-	TSharedRef<SWidget> Root = SNew(SGroundRing).Color(Color).Size(FVector2D(420.0, 130.0));
+	TSharedRef<SWidget> Root = SNew(SGroundRing).Color(Color).Size(bUpright ? FVector2D(340.0, 340.0) : FVector2D(420.0, 130.0)).InnerRatio(bUpright ? 0.9f : 0.72f);
 	Root->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
 	Root->SetVisibility(EVisibility::Collapsed);
 	F->Widget = Root;
@@ -627,6 +1038,117 @@ void UDamageFloaterSubsystem::ShowRing(FVector WorldLocation, FLinearColor Color
 		];
 
 	Floaters.Add(F);
+}
+
+void UDamageFloaterSubsystem::ShowLightning(FVector WorldLocation, FLinearColor Color, float LifeSeconds)
+{
+	if (!EnsureCanvas())
+	{
+		return;
+	}
+
+	TSharedPtr<FFloater> F = MakeShared<FFloater>();
+	F->WorldLocation = WorldLocation;
+	F->StartSeconds = FPlatformTime::Seconds();
+	F->LifeSeconds = FMath::Max(LifeSeconds, 0.1f);
+	F->Rise = 0.f;
+	F->PopFrom = 0.5f;
+	F->PopTime = 0.25f;
+	F->bNoStack = true;
+
+	TSharedRef<SWidget> Root = SNew(SLightning).Color(Color).Salt(FMath::Rand());
+	Root->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
+	Root->SetVisibility(EVisibility::Collapsed);
+	F->Widget = Root;
+
+	TWeakPtr<FFloater> Weak = F;
+	Canvas->AddSlot()
+		.Offset(TAttribute<FMargin>::CreateLambda([Weak]()
+		{
+			if (TSharedPtr<FFloater> P = Weak.Pin())
+			{
+				return FMargin(P->Position.X, P->Position.Y, 0.f, 0.f);
+			}
+			return FMargin(-3000.f, -3000.f, 0.f, 0.f);
+		}))
+		.Alignment(FVector2D(0.5f, 0.5f))
+		.AutoSize(true)
+		[
+			Root
+		];
+
+	Floaters.Add(F);
+}
+
+void UDamageFloaterSubsystem::EnsureKeyIcon()
+{
+	if (KeyIcon.IsValid() || bKeyIconFailed)
+	{
+		return;
+	}
+	if (!EnsureCanvas())
+	{
+		return;
+	}
+	// 사용자가 그려 준 아이콘 파일을 읽어 온다 (없으면 아이콘 없이 넘어감)
+	const FString Path = FPaths::ProjectContentDir() / TEXT("UI/Icons/Key_LeftShift.png");
+	KeyTexture = FImageUtils::ImportFileAsTexture2D(Path);
+	if (!KeyTexture)
+	{
+		bKeyIconFailed = true;
+		UE_LOG(LogTemp, Warning, TEXT("[극한회피] 키 아이콘을 못 읽음: %s"), *Path);
+		return;
+	}
+	KeyBrush = MakeShared<FSlateBrush>();
+	KeyBrush->SetResourceObject(KeyTexture);
+	KeyBrush->ImageSize = FVector2f(float(KeyTexture->GetSizeX()), float(KeyTexture->GetSizeY()));
+	KeyBrush->DrawAs = ESlateBrushDrawType::Image;
+
+	SAssignNew(KeyIcon, SPerfectDodgeKey).Brush(KeyBrush.Get());
+	KeyIcon->SetVisibility(EVisibility::HitTestInvisible);
+	// 오른쪽 아래 구석: 위젯의 오른쪽 아래가 화면 구석에서 (60, 60) 떨어진 곳
+	Canvas->AddSlot()
+		.Anchors(FAnchors(1.f, 1.f))
+		.Alignment(FVector2D(1.0, 1.0))
+		.Offset(FMargin(-60.f, -60.f, 170.f, 190.f))
+		[
+			KeyIcon.ToSharedRef()
+		];
+}
+
+void UDamageFloaterSubsystem::ShowDashPrompt(float LifeSeconds)
+{
+	EnsureKeyIcon();
+	if (KeyIcon.IsValid())
+	{
+		KeyIcon->ActivateFor(LifeSeconds);
+	}
+}
+
+void UDamageFloaterSubsystem::ShowShadowSmoke(FVector WorldLocation, float LifeSeconds)
+{
+	if (!EnsureCanvas())
+	{
+		return;
+	}
+	const float Life = FMath::Max(LifeSeconds, 0.3f);
+
+	// 화면 전체를 덮는 검은 연기 (캐릭터 주변이 아니라 화면 가운데에서 가장자리로 번지는 연기 줄기 + 가장자리 연기 덩이)
+	{
+		TSharedRef<SWidget> W = SNew(SShadowSmoke).LifeSeconds(Life).bScreenEdges(true);
+		W->SetVisibility(EVisibility::HitTestInvisible);
+		Canvas->AddSlot()
+			.Anchors(FAnchors(0.f, 0.f, 1.f, 1.f))
+			.Offset(FMargin(0.f))
+			[
+				W
+			];
+		FScreenFx Fx;
+		Fx.Widget = W;
+		Fx.StartSeconds = FPlatformTime::Seconds();
+		Fx.LifeSeconds = Life;
+		ScreenFxs.Add(Fx);
+	}
 }
 
 void UDamageFloaterSubsystem::ShowSpeedLines(float LifeSeconds)
@@ -672,6 +1194,13 @@ void UDamageFloaterSubsystem::Tick(float DeltaTime)
 			}
 			Fx.Widget->Invalidate(EInvalidateWidgetReason::Paint);
 		}
+	}
+
+	// 극한 회피 키 아이콘: 항상 떠 있고, 깜빡임을 위해 매 프레임 다시 그리게 한다
+	EnsureKeyIcon();
+	if (KeyIcon.IsValid())
+	{
+		KeyIcon->Invalidate(EInvalidateWidgetReason::Paint);
 	}
 
 	if (Floaters.Num() == 0 || !Canvas.IsValid())
@@ -731,6 +1260,9 @@ void UDamageFloaterSubsystem::Deinitialize()
 	}
 	Floaters.Empty();
 	ScreenFxs.Empty();
+	KeyIcon.Reset();
+	KeyBrush.Reset();
+	KeyTexture = nullptr;
 	Canvas.Reset();
 	Super::Deinitialize();
 }

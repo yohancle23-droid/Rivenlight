@@ -5,48 +5,59 @@
 #include "PerfectDodgeSubsystem.generated.h"
 
 class ACharacter;
+class UNiagaraSystem;
+class UNiagaraComponent;
 class UAnimMontage;
 class UCameraComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
-class UMeshComponent;
+class UStaticMeshComponent;
+class USkeletalMeshComponent;
+class UPrimitiveComponent;
 
 // 극한 회피 + 그림자 밟기 (T-39). 맵이 열리면 자동으로 생기고, 블루프린트는 건드리지 않는다.
 //
-// 대상 타격: 보스 일반 공격 1타·2타, 돌진 공격 1타. 판정 구간 기본값은 몽타주의 ANS_TraceWindow 위치(에디터에서 읽음).
-// 전조: 공격이 시작될 때 그 공격의 타마다 TELEGRAPH_CHANCE(%)로 굴려, 당첨된 타 중 하나만 전조를 띄운다 (한 공격에 최대 1타).
-//       타격 시작 LEAD초 전에 보스 몸을 붉게 빛나게 하고(덧씌우는 재질), 공격 지점에 붉은 십자 섬광을 화면에 그린다. 에셋 없이 코드로.
-// 판정: 전조가 뜬 타에서만. 플레이어 대시가 시작되는 순간 몽타주 위치가 (타격 시작 - PRE) ~ (타격 시작 + POST) 안이고
-//       거리가 RANGE 안이면 성공. 대시 판단은 잔상과 같은 방식(위치 차이로 잰 속도).
-// 성공: 세상 느리게(플레이어는 제 속도) + 화면 흑백 + "극한 회피" 글자 + 그 타격이 끝날 때까지 무적.
-//       무적은 엔진 기본 기능(Can Be Damaged 끄기)을 써서 피해 이벤트 자체가 오지 않게 한다.
-// 그림자 밟기: 성공 후 COUNTER_SECONDS 안에 공격하면 지금 있는 쪽에서 보스 앞으로 빠르게 파고들고(흑백 다시),
-//       보스에게 디버프를 건다. 행동 속도 감소 + 받는 피해 증가.
-//       레퍼런스(나혼렙 어라이즈): "이동 속도 감소 3초, 방어력 60% 감소 15초", 등 뒤로 가지 않고 앞에서 파고든다.
+// 전조 두 겹
+//   1) 모든 패턴: 보스 몽타주의 판정 구간(ANS_TraceWindow)을 코드가 직접 읽어서, 타격 AXE_LEAD초 전부터 타격이 끝날 때까지
+//      보스가 든 무기(도끼)가 붉게 빛나게 한다. 무기만 복사한 붉은 잔상을 계속 겹쳐서 만든다.
+//   2) 극한 회피용: 공격이 시작될 때 타마다 TELEGRAPH_CHANCE(%)로 굴려 당첨된 타 중 하나만(한 공격에 최대 1타)
+//      타격 LEAD초 전에 보스 머리 쪽에 붉은 십자 섬광이 번쩍인다.
+// 판정: 십자 전조가 뜬 타에서만. 플레이어가 극한 회피 키(Left Shift, 대시는 Space)를 누르는 순간 몽타주 위치가 (타격 시작 - PRE) ~ (타격 시작 + POST) 안이고
+//       거리가 RANGE 안이면 성공.
+// 성공: 세상 느리게(플레이어는 제 속도) + 흑백 + 글자 + 푸른 몸 빛(잔상) + 푸른 전기 + 고리 + 빛줄기
+//       + 그 타격이 끝날 때까지 무적(Can Be Damaged 끄기).
+// 그림자 밟기: 성공 후 COUNTER_SECONDS 안에 공격하면 지금 있는 쪽에서 보스 앞으로 파고들고,
+//       속도선(흰색+검은 그림자 줄기)·흑백·가장자리 어둡게·시야각·전기 연출을 STEP_FX_SECONDS 동안 건다.
+//       보스에게는 행동 속도 감소 + 받는 피해 증가 디버프.
+//       레퍼런스(나혼렙 어라이즈): "이동 속도 감소 3초, 방어력 60% 감소 15초", 등 뒤가 아니라 앞에서 파고든다.
 //
 // 표(DT_System) 줄. 없으면 코드 기본값. 앞머리는 전부 PERFECT_DODGE_
-//   NORMAL_HIT1_START/END, NORMAL_HIT2_START/END, DASH_HIT1_START/END   타격 구간 (몽타주 초)
-//   TELEGRAPH_CHANCE        타마다 전조 후보가 될 확률 (%)
-//   TELEGRAPH_LEAD / TELEGRAPH_SECONDS / TELEGRAPH_OPACITY  전조를 타격 몇 초 전에 / 몇 초 동안 / 몸 빛 진하기
-//   PRE, POST               판정 구간 (타격 시작 기준 앞/뒤, 초)
-//   RANGE                   판정 거리 (cm)
-//   DASH_SPEED              이 속도(cm/s) 이상이면 대시로 본다
-//   SLOW_SCALE / SLOW_SECONDS  세상 느리기 배율 / 실제 시간(초)
-//   PLAYER_RATE             느린 동안 플레이어 속도 (1 = 평소 속도)
-//   GRAY                    흑백 세기 (1 = 완전 흑백)
-//   INVULN_MAX_SECONDS      무적 최대 시간 (실제 초, 안전장치)
-//   COUNTER_SECONDS         그림자 밟기 입력 받는 시간 (실제 초)
-//   STEP_STOP / STEP_SECONDS / STEP_GRAY_SECONDS  보스 앞 몇 cm에 멈출지 / 파고드는 시간 / 다시 흑백 시간
-//   STEP_VIGNETTE / STEP_FOV_PUNCH                화면 가장자리 어둡기 / 시야각 넓히는 양(도)
+//   AXE_LEAD / AXE_OPACITY      도끼 빛이 타격 몇 초 전에 켜지는지 / 진하기
+//   TELEGRAPH_CHANCE            타마다 십자 전조 후보가 될 확률 (%)
+//   TELEGRAPH_LEAD / TELEGRAPH_SECONDS  십자 섬광을 타격 몇 초 전에 / 몇 초 동안
+//   PRE, POST                   판정 구간 (타격 시작 기준 앞/뒤, 초)
+//   RANGE                       판정 거리 (cm)
+//   DASH_SPEED                  (안 씀) 예전에 대시 속도로 판정할 때 쓰던 값. 지금은 Left Shift 입력으로 판정
+//   SLOW_SCALE / SLOW_SECONDS   세상 느리기 배율 / 실제 시간(초)
+//   PLAYER_RATE                 느린 동안 플레이어 속도 (1 = 평소 속도)
+//   GRAY                        흑백 세기 (1 = 완전 흑백)
+//   INVULN_MAX_SECONDS          무적 최대 시간 (실제 초, 안전장치)
+//   COUNTER_SECONDS             그림자 밟기 입력 받는 시간 (실제 초)
+//   STEP_STOP / STEP_SECONDS    보스 앞 몇 cm에 멈출지 / 파고드는 시간
+//   STEP_FX_SECONDS             그림자 밟기 연출 시간
+//   STEP_VIGNETTE / STEP_FOV_PUNCH  화면 가장자리 어둡기 / 시야각 변화량(도). 음수면 줄어들어 확대되는 느낌
+//   STEP_SHAKE_ROT / STEP_SHAKE_LOC / STEP_SHAKE_SECONDS  카메라 흔들림 회전(도) / 이동(cm) / 가라앉는 시간(초)
 //   DEBUFF_SLOW_SCALE / DEBUFF_SLOW_SECONDS      보스 행동 속도 배율 / 시간(초)
 //   DEBUFF_DAMAGE_MULT / DEBUFF_DAMAGE_SECONDS   보스가 받는 피해 배율 / 시간(초)
-//   DEBUG                   1이면 화면에 판정 결과 글자 (촬영 땐 0)
+//   NIAGARA / NIAGARA_SCALE     극한 회피 성공 때 팩 번개 이펙트를 터뜨릴지(1/0) / 크기 배율
+//   DEBUG                       1이면 화면에 판정 결과 글자 (촬영 땐 0)
 UCLASS()
 class RIVENLIGHTPROJECT_API UPerfectDodgeSubsystem : public UTickableWorldSubsystem
 {
 	GENERATED_BODY()
 
 public:
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 	virtual void Deinitialize() override;
@@ -61,17 +72,32 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Perfect Dodge")
 	bool IsPerfectDodgeActive() const { return bInvulnerable; }
 
+	// 시험용: 판정과 상관없이 지금 바로 극한 회피 연출 / 그림자 밟기를 터뜨린다 (콘솔 PD.Dodge, PD.Shadow)
+	UFUNCTION(BlueprintCallable, Category = "Perfect Dodge")
+	void DebugDodge();
+	UFUNCTION(BlueprintCallable, Category = "Perfect Dodge")
+	void DebugShadowStep();
+
+
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
 private:
-	// 보스 찾기
+	struct FHitWin
+	{
+		float Start = 0.f;
+		float End = 0.f;
+	};
+
+	// 보스 찾기와 공격 읽기
 	TWeakObjectPtr<ACharacter> Boss;
 	double LastBossSearch = -100.0;
 	ACharacter* FindBoss(double Now);
-	// 보스가 판정 대상 공격 중이면 몽타주와 재생 위치
-	bool GetBossAttack(ACharacter* InBoss, UAnimMontage*& OutMontage, float& OutPos) const;
-	bool GetHitWindow(int32 HitIndex, float& OutStart, float& OutEnd) const;
+	// 몽타주 안의 ANS_TraceWindow 구간을 읽어 둔다 (몽타주마다 한 번)
+	TMap<const UAnimMontage*, TArray<FHitWin>> WindowCache;
+	const TArray<FHitWin>& GetWindows(const UAnimMontage* Montage);
+	// 보스가 판정 구간이 있는 몽타주를 재생 중이면 true
+	bool GetBossAttack(ACharacter* InBoss, UAnimMontage*& OutMontage, float& OutPos, const TArray<FHitWin>*& OutWins);
 
 	// 대시 감지
 	FVector LastPlayerLoc = FVector::ZeroVector;
@@ -81,37 +107,15 @@ private:
 	void OnDashStart(ACharacter* Player, ACharacter* InBoss, double Now);
 	void BeginPerfectDodge(ACharacter* Player, UAnimMontage* Montage, float HitEnd, double Now);
 
-	// 전조: 공격 하나마다 뽑은 타 + 몸 빛
-	UPROPERTY()
-	TObjectPtr<UMaterialInterface> GlowMaterial;
-	UPROPERTY()
-	TObjectPtr<UMaterialInstanceDynamic> GlowMid;
-	bool bTriedLoadGlow = false;
+	// 전조
 	TWeakObjectPtr<UAnimMontage> TeleMontage;
 	float TeleLastPos = -1.f;
-	int32 TeleChosenHit = -1;     // 이번 공격에서 전조가 뜰 타 (-1 = 없음)
-	bool bTeleShown = false;
-	TWeakObjectPtr<UMeshComponent> GlowMesh;
-	TWeakObjectPtr<UMaterialInterface> PrevOverlay;
-	bool bGlowOn = false;
-	double GlowStart = 0.0;
-	double GlowEnd = 0.0;
-	// 극한 회피 성공 때 플레이어 몸 빛 (파랑)
-	UPROPERTY()
-	TObjectPtr<UMaterialInstanceDynamic> PlayerGlowMid;
-	TWeakObjectPtr<UMeshComponent> PlayerGlowMesh;
-	TWeakObjectPtr<UMaterialInterface> PlayerPrevOverlay;
-	bool bPlayerGlowOn = false;
-	double PlayerGlowStart = 0.0;
-	double PlayerGlowEnd = 0.0;
-	void BeginPlayerGlow(ACharacter* Player, double Now, float Seconds);
-	void EndPlayerGlow();
-	bool EnsureGlowMaterial();
-
+	int32 ChosenWin = -1;        // 이번 공격에서 십자 전조가 뜰 타 (-1 = 없음)
+	bool bCrossShown = false;
+	double LastAxeGhost = 0.0;
+	bool bLoggedAxe = false;
 	void UpdateTelegraph(ACharacter* InBoss, double Now);
-	void PickTelegraphHit(UAnimMontage* Montage);
-	void StartTelegraph(ACharacter* InBoss, double Now);
-	void EndGlow();
+	void PickChosenWindow(const UAnimMontage* Montage, const TArray<FHitWin>& Wins);
 
 	// 성공 효과
 	bool bInvulnerable = false;
@@ -134,6 +138,21 @@ private:
 	FVector4 PrevSaturation = FVector4(1.f, 1.f, 1.f, 1.f);
 	void BeginGray(ACharacter* Player, double Now, float Seconds);
 
+	// 몸 빛(잔상 겹치기) + 푸른 구체
+	TWeakObjectPtr<ACharacter> GlowPlayer;
+	double BodyGlowUntil = 0.0;
+	double LastBodyGhost = 0.0;
+	FLinearColor BodyGlowColor = FLinearColor(0.6f, 1.6f, 4.f, 1.f);
+
+	void BeginDodgeBody(ACharacter* Player, double Now, float Seconds, const FLinearColor& Color);
+	void UpdateDodgeBody(double Now);
+
+	// 극한 회피 동안 진짜 몸과 무기를 숨기고, 푸른 흰 복사본이 그 자리를 대신한다 (몸 전체가 푸르게 보이게)
+	bool bBodyHidden = false;
+	TWeakObjectPtr<USkeletalMeshComponent> HiddenMesh;
+	TArray<TWeakObjectPtr<UStaticMeshComponent>> HiddenWeapons;
+	void RestoreBody();
+
 	double CounterUntil = 0.0;
 
 	// 그림자 밟기 파고들기
@@ -145,14 +164,20 @@ private:
 	float StepSeconds = 0.12f;
 	void UpdateStep(double Now);
 
-	// 그림자 밟기 화면 연출: 속도선 + 가장자리 어둡게 + 시야각 넓혔다 돌리기
+	// 그림자 밟기 화면 연출: 속도선 + 가장자리 어둡게 + 시야각 + 모션 블러
 	TWeakObjectPtr<UCameraComponent> StepFxCamera;
 	bool bStepFxOn = false;
 	double StepFxStart = 0.0;
 	double StepFxEnd = 0.0;
 	float BaseFov = 90.f;
+	// 카메라 흔들림: 시작·파고든 순간에 세게 치고 줄어든다. 끝나면 원래 위치로 되돌림
+	FVector BaseCamLoc = FVector::ZeroVector;
+	FRotator BaseCamRot = FRotator::ZeroRotator;
+	double ShakeKickAt = 0.0;
 	bool bPrevVignetteOverride = false;
 	float PrevVignette = 0.4f;
+	bool bPrevBlurOverride = false;
+	float PrevBlur = 0.5f;
 	void BeginStepFx(ACharacter* Player, double Now, float Seconds);
 	void UpdateStepFx(double Now);
 	void EndStepFx();
@@ -163,10 +188,26 @@ private:
 	double DamageDebuffUntil = 0.0;
 	bool bBossSlowOn = false;
 
+
+	// 번개 팩 이펙트: 월드가 열릴 때 미리 읽어 둔다 (처음 터질 때 컴파일로 끊기지 않게)
+	UPROPERTY()
+	TObjectPtr<UNiagaraSystem> LightningSys;   // 이름은 옛날 그대로, 지금은 몸 오라 시스템
+	TWeakObjectPtr<UNiagaraComponent> AuraComp;
+
+	// 무적 동안 보스 트레이스가 못 찾게 바꿔 둔 오브젝트 타입 (끝나면 되돌림)
+	struct FSwappedType
+	{
+		TWeakObjectPtr<UPrimitiveComponent> Comp;
+		TEnumAsByte<ECollisionChannel> Prev = ECC_Pawn;
+	};
+	TArray<FSwappedType> SwappedTypes;
+	void HideFromTraces(ACharacter* Player);
+	void RestoreTraceTypes();
+
 	void UpdateEffects(ACharacter* InBoss, double Now);
 	void EndInvuln();
 	void EndSlow();
 	void EndGray();
-	void ShowLabel(const FVector& Location, const FString& Text, const FLinearColor& Color) const;
+	void ShowLabel(const FVector& Location, const FString& Text, const FLinearColor& Color, const FLinearColor& Outline) const;
 	void DebugLine(const FString& Msg, const FColor& Color) const;
 };

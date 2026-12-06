@@ -99,6 +99,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Dash Afterimage")
 	void SpawnGhost();
 
+	// 색, 진하기, 수명을 직접 정해서 잔상을 남긴다 (극한 회피 연출, T-39). Opacity·Life가 0 이하면 표 값을 쓴다.
+	// bWeaponsOnly면 몸은 숨기고 들고 있는 무기(스태틱 메시)만 남긴다 = 무기만 빛나 보이게. 복사된 무기 개수를 돌려준다
+	int32 SpawnGhostEx(const FLinearColor& Color, float Opacity, float Life, bool bWeaponsOnly);
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
