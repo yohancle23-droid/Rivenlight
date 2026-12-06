@@ -22,9 +22,17 @@
 #include "Widgets/SLeafWidget.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
+#include "TableValueLibrary.h"
 
 namespace DamageFloater
 {
+	// 극한 회피 푸른 이펙트(십자 섬광, 전기, 고리)의 빛 번짐 세기. 표 PERFECT_DODGE_FX_GLOW (1=기존, 클수록 환하고 두껍게 번짐)
+	// 슬레이트 위젯은 1을 넘는 밝기를 못 그리므로, 흐린 겹을 여러 장 쌓아서 빛나 보이게 한다
+	static float FxGlow()
+	{
+		return FMath::Clamp(UTableValueLibrary::GetTuning(TEXT("PERFECT_DODGE_FX_GLOW"), 2.f), 0.5f, 6.f);
+	}
+
 	// 값은 화면 단위(DPI 적용 뒤 픽셀)
 	// 약공격 간격(약 1.1초)보다 길어야 앞 숫자가 남아 있을 때 다음 숫자가 떠서 쌓인다
 	constexpr float NormalLife = 1.4f;
@@ -205,20 +213,28 @@ public:
 			}
 		};
 
+		const float G = DamageFloater::FxGlow();
+		FLinearColor Halo = Color;
+		Halo.A = FMath::Clamp(0.14f * G, 0.f, 0.6f);
 		FLinearColor Glow = Color;
-		Glow.A = 0.55f;
-		FLinearColor Core = FMath::Lerp(Color, FLinearColor::White, 0.35f);
+		Glow.A = FMath::Clamp(0.55f + 0.1f * (G - 1.f), 0.f, 1.f);
+		FLinearColor Core = FMath::Lerp(Color, FLinearColor::White, FMath::Clamp(0.35f + 0.2f * (G - 1.f), 0.f, 0.9f));
 		Core.A = 1.f;
+		const FLinearColor Hot = FLinearColor(1.f, 1.f, 1.f, 1.f);
 
-		// 가로선은 길게, 세로선은 짧게. 바깥 번짐 + 가운데 밝은 심
-		AddLine(FVector2f(1.f, 0.f), Local.X * 0.5f, 14.f, Glow);
-		AddLine(FVector2f(1.f, 0.f), Local.X * 0.5f, 2.5f, Core);
+		// 가로선은 길게, 세로선은 짧게. 가장 바깥의 흐린 번짐 + 번짐 + 가운데 밝은 심 + 흰 속심
+		AddLine(FVector2f(1.f, 0.f), Local.X * 0.5f, 30.f * G, Halo);
+		AddLine(FVector2f(1.f, 0.f), Local.X * 0.5f, 14.f * G, Glow);
+		AddLine(FVector2f(1.f, 0.f), Local.X * 0.5f, 2.5f * FMath::Max(G, 1.f), Core);
+		AddLine(FVector2f(1.f, 0.f), Local.X * 0.35f, 1.2f * FMath::Max(G, 1.f), Hot);
 		if (!bHorizontalOnly)
 		{
-			AddLine(FVector2f(0.f, 1.f), Local.Y * 0.5f, 12.f, Glow);
-			AddLine(FVector2f(0.f, 1.f), Local.Y * 0.5f, 2.f, Core);
+			AddLine(FVector2f(0.f, 1.f), Local.Y * 0.5f, 26.f * G, Halo);
+			AddLine(FVector2f(0.f, 1.f), Local.Y * 0.5f, 12.f * G, Glow);
+			AddLine(FVector2f(0.f, 1.f), Local.Y * 0.5f, 2.f * FMath::Max(G, 1.f), Core);
 			// 가운데 빛 덩어리
-			AddLine(FVector2f(1.f, 0.f), 40.f, 40.f, Glow);
+			AddLine(FVector2f(1.f, 0.f), 70.f * G, 70.f * G, Halo);
+			AddLine(FVector2f(1.f, 0.f), 40.f * G, 40.f * G, Glow);
 		}
 
 		FSlateDrawElement::MakeCustomVerts(OutDrawElements, LayerId, Handle, Verts, Indexes, nullptr, 0, 0);
@@ -362,8 +378,11 @@ public:
 			Indexes.Append({ Base, SlateIndex(Base + 1), SlateIndex(Base + 2), Base, SlateIndex(Base + 2), SlateIndex(Base + 3) });
 		};
 
+		const float G = DamageFloater::FxGlow();
+		FLinearColor Halo = Color;
+		Halo.A = FMath::Clamp(0.12f * G, 0.f, 0.5f);
 		FLinearColor Glow = Color;
-		Glow.A = 0.35f;
+		Glow.A = FMath::Clamp(0.35f + 0.1f * (G - 1.f), 0.f, 0.9f);
 		FLinearColor Core = FMath::Lerp(Color, FLinearColor::White, 0.7f);
 		Core.A = 1.f;
 
@@ -379,8 +398,9 @@ public:
 			{
 				Angle += Rand.FRandRange(-0.45f, 0.45f);
 				const FVector2f Next = P + FVector2f(FMath::Cos(Angle), FMath::Sin(Angle)) * (Len / Segs);
-				AddSeg(P, Next, 5.f, Glow);
-				AddSeg(P, Next, 1.6f, Core);
+				AddSeg(P, Next, 13.f * G, Halo);
+				AddSeg(P, Next, 5.f * G, Glow);
+				AddSeg(P, Next, 1.6f * FMath::Max(G * 0.8f, 1.f), Core);
 				P = Next;
 			}
 		}

@@ -234,6 +234,7 @@ void UPerfectDodgeSubsystem::Tick(float DeltaTime)
 	UpdateTelegraph(B, Now);
 	UpdateStep(Now);
 	UpdateStepFx(Now);
+	ApplyCameraAdditive(Now);
 	if (Player)
 	{
 		UpdateDashDetect(Player, B, DeltaTime, Now);
@@ -247,7 +248,7 @@ void UPerfectDodgeSubsystem::Tick(float DeltaTime)
 void UPerfectDodgeSubsystem::PickChosenWindow(const UAnimMontage* Montage, const TArray<FHitWin>& Wins)
 {
 	// 이 공격의 타마다 확률을 굴리고, 당첨된 타가 여럿이면 그중 하나만 고른다 (한 공격에 십자 전조는 최대 1타)
-	const float Chance = Tune(TEXT("TELEGRAPH_CHANCE"), 100.f) /* 임시: 시험용 100. 시험 끝나면 15로 되돌릴 것 */;
+	const float Chance = Tune(TEXT("TELEGRAPH_CHANCE"), 15.f);
 	TArray<int32> Won;
 	for (int32 i = 0; i < Wins.Num(); ++i)
 	{
@@ -468,6 +469,8 @@ void UPerfectDodgeSubsystem::BeginGray(ACharacter* Player, double Now, float Sec
 	{
 		bPrevSatOverride = Cam->PostProcessSettings.bOverride_ColorSaturation;
 		PrevSaturation = Cam->PostProcessSettings.ColorSaturation;
+		bPrevBloomOverride = Cam->PostProcessSettings.bOverride_BloomIntensity;
+		PrevBloomIntensity = Cam->PostProcessSettings.BloomIntensity;
 		GrayStart = Now;
 	}
 	GrayCamera = Cam;
@@ -481,7 +484,9 @@ void UPerfectDodgeSubsystem::BeginDodgeBody(ACharacter* Player, double Now, floa
 {
 	// 몸 빛: 잔상을 매 프레임 겹쳐서 몸이 빛나 보이게
 	GlowPlayer = Player;
-	BodyGlowColor = Color;
+	// 색 밝기에 배율을 곱한다 (1보다 크면 더 환하게 번진다). 표 PERFECT_DODGE_BODY_GLOW
+	const float GlowK = FMath::Max(Tune(TEXT("BODY_GLOW"), 2.5f), 0.1f);
+	BodyGlowColor = FLinearColor(Color.R * GlowK, Color.G * GlowK, Color.B * GlowK, Color.A);
 	BodyGlowUntil = Now + Seconds;
 
 	// 진짜 몸과 무기를 숨긴다 (HiddenInGame: 잔상이 무기를 복사할 때 보이는 것으로 인식하도록 Visible은 그대로 둔다)
@@ -615,6 +620,13 @@ void UPerfectDodgeSubsystem::UpdateEffects(ACharacter* InBoss, double Now)
 			const float Sat = 1.f - FMath::Clamp(Tune(TEXT("GRAY"), 1.f), 0.f, 1.f) * FMath::Min(In, Out);
 			Cam->PostProcessSettings.bOverride_ColorSaturation = true;
 			Cam->PostProcessSettings.ColorSaturation = FVector4(Sat, Sat, Sat, 1.f);
+			// 빛 번짐: 밝은 푸른 몸이 흰 실루엣으로만 보이지 않고 주변으로 번져 "빛나 보이게" 블룸을 올린다. 표 BLOOM 0이면 끔
+			const float Bloom = Tune(TEXT("BLOOM"), 4.f);
+			if (Bloom > 0.f)
+			{
+				Cam->PostProcessSettings.bOverride_BloomIntensity = true;
+				Cam->PostProcessSettings.BloomIntensity = FMath::Lerp(PrevBloomIntensity, Bloom, FMath::Min(In, Out));
+			}
 		}
 	}
 }
@@ -710,6 +722,8 @@ void UPerfectDodgeSubsystem::EndGray()
 	{
 		Cam->PostProcessSettings.bOverride_ColorSaturation = bPrevSatOverride;
 		Cam->PostProcessSettings.ColorSaturation = PrevSaturation;
+		Cam->PostProcessSettings.bOverride_BloomIntensity = bPrevBloomOverride;
+		Cam->PostProcessSettings.BloomIntensity = PrevBloomIntensity;
 	}
 	GrayCamera = nullptr;
 }
@@ -875,12 +889,67 @@ void UPerfectDodgeSubsystem::UpdateStepFx(double Now)
 	const float RotAmp = Tune(TEXT("STEP_SHAKE_ROT"), 1.2f) * Env;
 	const float LocAmp = Tune(TEXT("STEP_SHAKE_LOC"), 2.5f) * Env;
 	const float Tm = float(Now) * 31.f;
-	Cam->SetRelativeLocation(BaseCamLoc + FVector(FMath::PerlinNoise1D(Tm + 1.7f), FMath::PerlinNoise1D(Tm + 20.3f), FMath::PerlinNoise1D(Tm + 41.9f)) * LocAmp);
-	Cam->SetRelativeRotation(BaseCamRot + FRotator(FMath::PerlinNoise1D(Tm + 63.1f) * RotAmp, FMath::PerlinNoise1D(Tm + 84.7f) * RotAmp, FMath::PerlinNoise1D(Tm + 105.3f) * RotAmp * 1.5f));
+	// 카메라는 스프링암 자식이라 상대 위치·회전을 바꿔도 매 프레임 스프링암이 덮어쓴다.
+	// 엔진이 스프링암 계산 뒤에 얹어 주는 추가 오프셋(AddAdditiveOffset)으로 흔든다
+	const FVector ShakeLoc = FVector(FMath::PerlinNoise1D(Tm + 1.7f), FMath::PerlinNoise1D(Tm + 20.3f), FMath::PerlinNoise1D(Tm + 41.9f)) * LocAmp;
+	const FRotator ShakeRot(FMath::PerlinNoise1D(Tm + 63.1f) * RotAmp, FMath::PerlinNoise1D(Tm + 84.7f) * RotAmp, FMath::PerlinNoise1D(Tm + 105.3f) * RotAmp * 1.5f);
+	PendingShake = FTransform(ShakeRot, ShakeLoc);   // 실제로 거는 건 ApplyCameraAdditive (줌과 합쳐서)
 	Cam->PostProcessSettings.bOverride_VignetteIntensity = true;
 	Cam->PostProcessSettings.VignetteIntensity = FMath::Lerp(PrevVignette, Tune(TEXT("STEP_VIGNETTE"), 1.6f), Amount);
 	Cam->PostProcessSettings.bOverride_MotionBlurAmount = true;
 	Cam->PostProcessSettings.MotionBlurAmount = FMath::Lerp(PrevBlur, 1.f, Amount);
+}
+
+void UPerfectDodgeSubsystem::StartBreakZoom(UCameraComponent* Cam)
+{
+	if (!Cam)
+	{
+		return;
+	}
+	BreakZoomCam = Cam;
+	bBreakZoom = true;
+	BreakZoomStart = FPlatformTime::Seconds();
+}
+
+void UPerfectDodgeSubsystem::ApplyCameraAdditive(double Now)
+{
+	// 갑옷 파괴 줌: 빠르게 들어가고(0.04초), 유지(실제 시간), 서서히 빠진다
+	float ZoomFov = 0.f;
+	UCameraComponent* ZoomCam = BreakZoomCam.Get();
+	if (bBreakZoom)
+	{
+		const float In = 0.04f;
+		const float Hold = FMath::Max(UTableValueLibrary::GetTuning(TEXT("BREAK_ZOOM_HOLD_SECONDS"), 0.25f), 0.f);
+		const float Out = FMath::Max(UTableValueLibrary::GetTuning(TEXT("BREAK_ZOOM_OUT_SECONDS"), 0.2f), 0.01f);
+		const float T = float(Now - BreakZoomStart);
+		float Env = 0.f;
+		if (T < In) { Env = T / In; }
+		else if (T < In + Hold) { Env = 1.f; }
+		else if (T < In + Hold + Out) { Env = 1.f - (T - In - Hold) / Out; }
+		else { bBreakZoom = false; }
+		if (bBreakZoom && ZoomCam)
+		{
+			// 블루프린트가 이미 시야각을 좁혀 놨으면 그만큼은 빼서 겹치지 않게 한다
+			const float Target = UTableValueLibrary::GetTuning(TEXT("BREAK_FOV_PUNCH_ANGLE"), 60.f);
+			ZoomFov = Env * FMath::Min(0.f, Target - ZoomCam->FieldOfView);
+		}
+	}
+
+	UCameraComponent* Cam = ZoomCam ? ZoomCam : StepFxCamera.Get();
+	if (bBreakZoom || bStepFxOn)
+	{
+		if (Cam)
+		{
+			Cam->ClearAdditiveOffset();   // AddAdditiveOffset은 누적되므로 매 프레임 비우고 한 번만 얹는다
+			Cam->AddAdditiveOffset(bStepFxOn ? PendingShake : FTransform::Identity, ZoomFov);
+			AdditiveCam = Cam;
+		}
+	}
+	else if (UCameraComponent* Old = AdditiveCam.Get())
+	{
+		Old->ClearAdditiveOffset();
+		AdditiveCam = nullptr;
+	}
 }
 
 void UPerfectDodgeSubsystem::EndStepFx()
@@ -893,8 +962,7 @@ void UPerfectDodgeSubsystem::EndStepFx()
 	if (UCameraComponent* Cam = StepFxCamera.Get())
 	{
 		Cam->SetFieldOfView(BaseFov);
-		Cam->SetRelativeLocation(BaseCamLoc);
-		Cam->SetRelativeRotation(BaseCamRot);
+		PendingShake = FTransform::Identity;
 		Cam->PostProcessSettings.bOverride_VignetteIntensity = bPrevVignetteOverride;
 		Cam->PostProcessSettings.VignetteIntensity = PrevVignette;
 		Cam->PostProcessSettings.bOverride_MotionBlurAmount = bPrevBlurOverride;

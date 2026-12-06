@@ -55,6 +55,7 @@ private:
 	bool bHasApplied = false;
 	FCharacterRow LastRow;
 	float LastWatchedFov = -1.f;
+	float LastWatchedViewFov = -1.f; // 화면에 실제로 쓰이는 시야각(카메라 매니저 기준)
 	float LastWatchedDilation = -1.f;
 	float LastWatchedArm = -1.f;
 

@@ -1,6 +1,7 @@
 #include "CharacterDataComponent.h"
 
 #include "Camera/CameraComponent.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Engine/DataTable.h"
 #include "Engine/Engine.h"
 #include "GameFramework/SpringArmComponent.h"
@@ -55,6 +56,16 @@ void UCharacterDataComponent::TickComponent(float DeltaTime, ELevelTick TickType
 			{
 				UE_LOG(LogCharacterData, Log, TEXT("[시야각감시] %.2f -> %.2f (실시간 %.3f초, 시간배율 %.4f)"), LastWatchedFov, Fov, RealSec, Dilation);
 				LastWatchedFov = Fov;
+			}
+		}
+		// 갑옷 파괴 줌처럼 카메라 매니저가 시야각을 따로 잡는 경우를 보려고, 실제 화면 시야각도 따로 남긴다
+		if (APlayerCameraManager* Pcm = UGameplayStatics::GetPlayerCameraManager(this, 0))
+		{
+			const float ViewFov = Pcm->GetFOVAngle();
+			if (LastWatchedViewFov < 0.f || !FMath::IsNearlyEqual(ViewFov, LastWatchedViewFov, 0.01f))
+			{
+				UE_LOG(LogCharacterData, Log, TEXT("[화면시야각감시] %.2f -> %.2f (실시간 %.3f초, 시간배율 %.4f)"), LastWatchedViewFov, ViewFov, RealSec, Dilation);
+				LastWatchedViewFov = ViewFov;
 			}
 		}
 	}

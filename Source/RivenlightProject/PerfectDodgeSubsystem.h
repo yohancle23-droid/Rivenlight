@@ -68,6 +68,10 @@ public:
 	// 그림자 밟기 디버프로 Target이 받는 피해 배율 (디버프 없으면 1)
 	float GetDamageTakenMult(const AActor* Target) const;
 
+	// 갑옷 파괴 줌: 블루프린트 히트스톱이 가끔 줌 없이 지나가서, 같은 시야각 줌(BREAK_FOV_PUNCH_ANGLE)을 C++로도 건다.
+	// 블루프린트 줌이 이미 걸려 있으면 겹치지 않고 더 좁은 쪽만 쓴다. 유지 시간은 실제 시간 기준
+	void StartBreakZoom(UCameraComponent* Cam);
+
 	// 지금 극한 회피 무적 중인가
 	UFUNCTION(BlueprintPure, Category = "Perfect Dodge")
 	bool IsPerfectDodgeActive() const { return bInvulnerable; }
@@ -178,6 +182,20 @@ private:
 	float PrevVignette = 0.4f;
 	bool bPrevBlurOverride = false;
 	float PrevBlur = 0.5f;
+	// 카메라 추가 오프셋은 한 곳에서 합쳐서 건다 (흔들림 + 갑옷 파괴 줌). AddAdditiveOffset이 누적되므로 매 프레임 비우고 한 번만 얹음
+	FTransform PendingShake = FTransform::Identity;
+	TWeakObjectPtr<UCameraComponent> BreakZoomCam;
+	bool bBreakZoom = false;
+	double BreakZoomStart = 0.0;
+	TWeakObjectPtr<UCameraComponent> AdditiveCam;
+	void ApplyCameraAdditive(double Now);
+
+	// 극한 회피 중 빛 번짐 (블룸): 흑백 연출과 같은 때에 켜고 끈다
+	bool bPrevBloomOverride = false;
+	float PrevBloomIntensity = 0.675f;
+	bool bPrevBloomThreshOverride = false;
+	float PrevBloomThreshold = -1.f;
+
 	void BeginStepFx(ACharacter* Player, double Now, float Seconds);
 	void UpdateStepFx(double Now);
 	void EndStepFx();

@@ -2,6 +2,7 @@
 
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
+#include "Camera/CameraComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "DamageFloaterSubsystem.h"
@@ -236,6 +237,12 @@ void UPlayerAttackComponent::CheckArmorBreak(AActor* Target)
 		ExposureEndSeconds.Add(Target, GetWorld()->GetTimeSeconds() + Seconds);
 		DebugPrint(FString::Printf(TEXT("[치명타] 갑옷 파괴 감지 -> %.0f초 동안 치명타 확률 %.0f%%"),
 			Seconds, UTableValueLibrary::GetTuning(TEXT("BREAK_CRIT_CHANCE"), 30.f)), FColor::Orange);
+
+		// 갑옷 파괴 줌: 블루프린트 히트스톱 줌이 가끔 안 걸려서 C++로도 건다 (겹치지 않게 서브시스템이 조절)
+		if (UPerfectDodgeSubsystem* Dodge = GetWorld() ? GetWorld()->GetSubsystem<UPerfectDodgeSubsystem>() : nullptr)
+		{
+			Dodge->StartBreakZoom(GetOwner() ? GetOwner()->FindComponentByClass<UCameraComponent>() : nullptr);
+		}
 	}
 	bWasBroken = bBroken;
 }
