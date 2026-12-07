@@ -19,3 +19,8 @@ Content/Audio/
 # 리타게팅 실험용(Dark Knight IK 릭에 의존): 로컬에서만 보관
 Content/Characters/Mannequins/Meshes/IK_SKM_Manny_Simple.uasset
 Content/Characters/Mannequins/Meshes/RTG_Manny_to_DarkKnight.uasset
+
+# Fab Dark Ruins(Megascans)에서 가져온 조각: 공개 저장소에 올리지 않음
+Content/MS/
+Content/MSPresets/
+Content/Materials/
