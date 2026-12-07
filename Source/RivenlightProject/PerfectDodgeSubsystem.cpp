@@ -283,7 +283,6 @@ void UPerfectDodgeSubsystem::UpdateTelegraph(ACharacter* InBoss, double Now)
 	if (bNewAttack)
 	{
 		PickChosenWindow(M, *Wins);
-		bAxeChargePlayed = false;
 		// 돌진 공격이면 달려드는 소리
 		if (M->GetName().Contains(TEXT("Dash")))
 		{
@@ -314,11 +313,6 @@ void UPerfectDodgeSubsystem::UpdateTelegraph(ACharacter* InBoss, double Now)
 		{
 			bAxeActive = true;
 		}
-	}
-	if (bAxeActive && !bAxeChargePlayed)
-	{
-		bAxeChargePlayed = true;
-		URivenSoundSubsystem::Play(this, TEXT("AxeCharge"));
 	}
 	if (bAxeActive && Now - LastAxeGhost >= 0.03)
 	{

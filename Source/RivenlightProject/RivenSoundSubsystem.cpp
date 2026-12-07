@@ -56,7 +56,6 @@ void URivenSoundSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Def(TEXT("SlowOut"), {TEXT("SlowOut")}, 0.30f, false, 0.f);
 	Def(TEXT("ShadowStep"), {TEXT("ShadowStep")}, 0.45f);
 	Def(TEXT("CrossWarn"), {TEXT("CrossWarn")}, 0.40f, false, 0.f);
-	Def(TEXT("AxeCharge"), {TEXT("AxeCharge")}, 0.28f);
 	Def(TEXT("ArmorFlash"), {TEXT("ArmorFlash")}, 0.30f);
 	// 보스
 	Def(TEXT("AxeSwing"), {TEXT("AxeSwing")}, 0.35f, false, 0.05f);

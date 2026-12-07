@@ -117,9 +117,7 @@ private:
 	int32 ChosenWin = -1;        // 이번 공격에서 십자 전조가 뜰 타 (-1 = 없음)
 	bool bCrossShown = false;
 	double LastAxeGhost = 0.0;
-	bool bLoggedAxe = false;
-	bool bAxeChargePlayed = false;   // 이번 공격에서 도끼 충전 소리를 틀었는지
-	void UpdateTelegraph(ACharacter* InBoss, double Now);
+	bool bLoggedAxe = false;	void UpdateTelegraph(ACharacter* InBoss, double Now);
 	void PickChosenWindow(const UAnimMontage* Montage, const TArray<FHitWin>& Wins);
 
 	// 성공 효과
