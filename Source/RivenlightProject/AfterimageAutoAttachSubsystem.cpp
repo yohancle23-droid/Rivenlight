@@ -1,9 +1,11 @@
 #include "AfterimageAutoAttachSubsystem.h"
 
+#include "Components/SkeletalMeshComponent.h"
 #include "DashAfterimageComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Character.h"
+#include "Materials/MaterialInterface.h"
 #include "NiagaraSystem.h"
 
 namespace
@@ -65,6 +67,17 @@ void UAfterimageAutoAttachSubsystem::TryAttach(AActor* Actor)
 	Comp->DashSmoke = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/Characters/Enemies/TalisRibbon/FX/NS_BossDashSmoke.NS_BossDashSmoke"));
 	Actor->AddInstanceComponent(Comp);
 	Comp->RegisterComponent();
+
+	// 갑옷 가장자리가 은은한 금빛으로 빛나게, 원래 재질 위에 한 겹 덧씌운다 (T-42).
+	// 색·세기는 M_ArmorGlow의 GlowColor, Intensity에서 바꾼다. 도끼(스태틱 메시)에는 입히지 않는다.
+	if (UMaterialInterface* Glow = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/Enemies/TalisRibbon/FX/M_ArmorGlow.M_ArmorGlow")))
+	{
+		TInlineComponentArray<USkeletalMeshComponent*> Meshes(Actor);
+		for (USkeletalMeshComponent* Mesh : Meshes)
+		{
+			Mesh->SetOverlayMaterial(Glow);
+		}
+	}
 
 	UE_LOG(LogTemp, Log, TEXT("[잔상] 보스에 붉은 잔상 부품 붙임: %s"), *Actor->GetName());
 }
