@@ -14,6 +14,8 @@ Content/Katanas/
 Content/Cyberman/
 Content/DarkKnight/
 Content/Dark_Knight/
+# 구매·구독 라이브러리 소리(효과음·앰비·음악): 공개 저장소에 올리지 않음
+Content/Audio/
 # 리타게팅 실험용(Dark Knight IK 릭에 의존): 로컬에서만 보관
 Content/Characters/Mannequins/Meshes/IK_SKM_Manny_Simple.uasset
 Content/Characters/Mannequins/Meshes/RTG_Manny_to_DarkKnight.uasset

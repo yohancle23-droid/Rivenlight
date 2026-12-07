@@ -12,6 +12,7 @@
 #include "GameFramework/Character.h"
 #include "InputAction.h"
 #include "PerfectDodgeSubsystem.h"
+#include "RivenSoundSubsystem.h"
 #include "SoftLockOnComponent.h"
 #include "TableValueLibrary.h"
 #include "TimerManager.h"
@@ -78,6 +79,7 @@ void UPlayerAttackComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	if (bOn && !bHitboxWasOn)
 	{
 		StartNewWindow(TEXT("히트박스 켜짐"));
+		PlaySwingSound();
 	}
 
 	const ACharacter* Character = Cast<ACharacter>(GetOwner());
@@ -123,6 +125,19 @@ void UPlayerAttackComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	}
 }
 
+void UPlayerAttackComponent::PlaySwingSound() const
+{
+	if (bCurrentIsHeavy)
+	{
+		URivenSoundSubsystem::Play(this, TEXT("HeavySwing"));
+	}
+	else
+	{
+		const int32 Step = FMath::Clamp(LightComboIndex, 0, 2) + 1;
+		URivenSoundSubsystem::Play(this, FName(*FString::Printf(TEXT("LightSwing%d"), Step)));
+	}
+}
+
 bool UPlayerAttackComponent::TryRegisterHit(AActor* OtherActor, UPrimitiveComponent* OtherComp)
 {
 	if (!OtherActor || OtherActor == GetOwner())
@@ -135,6 +150,7 @@ bool UPlayerAttackComponent::TryRegisterHit(AActor* OtherActor, UPrimitiveCompon
 	if (bOn && !bHitboxWasOn)
 	{
 		StartNewWindow(TEXT("히트박스 켜짐"));
+		PlaySwingSound();
 		bHitboxWasOn = true;
 	}
 
@@ -164,6 +180,8 @@ bool UPlayerAttackComponent::TryRegisterHit(AActor* OtherActor, UPrimitiveCompon
 	const float CritMult = UTableValueLibrary::GetTuning(TEXT("PLAYER_CRIT_MULT"), 2.f);
 	const float Roll = FMath::FRandRange(0.f, 100.f);
 	bLastHitCritical = ChancePct > 0.f && Roll < ChancePct;
+	// 보스를 치는 소리: 갑옷이 남아 있으면 둔탁하게, 깨진 뒤(노출)에는 날카롭게. 치명타는 조금 크게
+	URivenSoundSubsystem::Play(this, bExposed ? TEXT("HitExposed") : TEXT("HitArmor"), bLastHitCritical ? 1.25f : 1.f);
 
 	const float Base = GetBaseDamage();
 	const float NoCrit = Base * CurrentPower;

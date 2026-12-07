@@ -26,6 +26,7 @@
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
+#include "RivenSoundSubsystem.h"
 #include "TableValueLibrary.h"
 
 namespace PerfectDodge
@@ -278,9 +279,28 @@ void UPerfectDodgeSubsystem::UpdateTelegraph(ACharacter* InBoss, double Now)
 	}
 
 	// 새 공격이 시작됐거나 처음부터 다시 틀면 이번 공격의 십자 전조 타를 새로 뽑는다
-	if (M != TeleMontage.Get() || Pos < TeleLastPos)
+	const bool bNewAttack = (M != TeleMontage.Get() || Pos < TeleLastPos);
+	if (bNewAttack)
 	{
 		PickChosenWindow(M, *Wins);
+		bAxeChargePlayed = false;
+		// 돌진 공격이면 달려드는 소리
+		if (M->GetName().Contains(TEXT("Dash")))
+		{
+			URivenSoundSubsystem::Play(this, TEXT("BossCharge"));
+		}
+	}
+	// 타격 구간이 시작되기 직전(0.04초 전)을 지나는 순간 도끼 휘두르는 소리
+	{
+		const float Prev = bNewAttack ? -1.f : TeleLastPos;
+		for (const FHitWin& W : *Wins)
+		{
+			const float SwingAt = W.Start - 0.04f;
+			if (Prev < SwingAt && Pos >= SwingAt)
+			{
+				URivenSoundSubsystem::Play(this, TEXT("AxeSwing"));
+			}
+		}
 	}
 	TeleMontage = M;
 	TeleLastPos = Pos;
@@ -294,6 +314,11 @@ void UPerfectDodgeSubsystem::UpdateTelegraph(ACharacter* InBoss, double Now)
 		{
 			bAxeActive = true;
 		}
+	}
+	if (bAxeActive && !bAxeChargePlayed)
+	{
+		bAxeChargePlayed = true;
+		URivenSoundSubsystem::Play(this, TEXT("AxeCharge"));
 	}
 	if (bAxeActive && Now - LastAxeGhost >= 0.03)
 	{
@@ -317,6 +342,7 @@ void UPerfectDodgeSubsystem::UpdateTelegraph(ACharacter* InBoss, double Now)
 		if (Pos >= T && Pos < S)
 		{
 			bCrossShown = true;
+				URivenSoundSubsystem::Play(this, TEXT("CrossWarn"));
 			FVector At = InBoss->GetActorLocation() + FVector(0.f, 0.f, 60.f);
 			USkeletalMeshComponent* Mesh = InBoss->GetMesh();
 			if (Mesh && Mesh->DoesSocketExist(TEXT("head")))
@@ -418,6 +444,8 @@ void UPerfectDodgeSubsystem::BeginPerfectDodge(ACharacter* Player, UAnimMontage*
 	const float SlowSeconds = Tune(TEXT("SLOW_SECONDS"), 0.8f);
 	SlowEnd = Now + SlowSeconds;
 	UGameplayStatics::SetGlobalTimeDilation(World, SlowScale);
+	URivenSoundSubsystem::Play(this, TEXT("DodgeSuccess"));
+	URivenSoundSubsystem::Play(this, TEXT("SlowIn"), 1.f, 0.05f);
 	Player->CustomTimeDilation = Tune(TEXT("PLAYER_RATE"), 1.f) / SlowScale;
 	SlowPlayer = Player;
 	bSlowOn = true;
@@ -696,6 +724,7 @@ void UPerfectDodgeSubsystem::EndSlow()
 		return;
 	}
 	bSlowOn = false;
+	URivenSoundSubsystem::Play(this, TEXT("SlowOut"));
 	// 세상 시간은 우리가 바꾼 값 그대로일 때만 되돌린다 (히트스톱이 바꿔 놓은 값은 건드리지 않음)
 	UWorld* World = GetWorld();
 	const AWorldSettings* WS = World ? World->GetWorldSettings() : nullptr;
@@ -748,6 +777,7 @@ bool UPerfectDodgeSubsystem::TryShadowStep(ACharacter* Player)
 		return false;
 	}
 	CounterUntil = 0.0; // 한 번만
+	URivenSoundSubsystem::Play(this, TEXT("ShadowStep"));
 
 	// 지금 서 있는 쪽에서 보스 앞 STEP_STOP cm까지 파고든다 (등 뒤로 가지 않음)
 	const FVector BossLoc = B->GetActorLocation();
@@ -909,6 +939,10 @@ void UPerfectDodgeSubsystem::StartBreakZoom(UCameraComponent* Cam)
 	BreakZoomCam = Cam;
 	bBreakZoom = true;
 	BreakZoomStart = FPlatformTime::Seconds();
+	// 갑옷 파괴 소리: 깨지는 금속 + 번쩍임은 바로, 저음 임팩트는 줌이 풀릴 때 (멈춤 구간은 일부러 비워 둔다)
+	URivenSoundSubsystem::Play(this, TEXT("ArmorBreakMetal"));
+	URivenSoundSubsystem::Play(this, TEXT("ArmorFlash"));
+	URivenSoundSubsystem::Play(this, TEXT("ArmorBreakImpact"), 1.f, 0.04f + FMath::Max(UTableValueLibrary::GetTuning(TEXT("BREAK_ZOOM_HOLD_SECONDS"), 0.25f), 0.f));
 }
 
 void UPerfectDodgeSubsystem::ApplyCameraAdditive(double Now)

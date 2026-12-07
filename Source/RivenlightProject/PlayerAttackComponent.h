@@ -150,6 +150,7 @@ private:
 	UPrimitiveComponent* FindHitbox();
 	bool IsHitboxOn();
 	void StartNewWindow(const TCHAR* Reason);
+	void PlaySwingSound() const;   // 히트박스가 켜지는 순간 휘두르는 소리
 
 	// 치명타 (T-27)
 	float PendingDamage = -1.f;      // 이번 타격에 줄 데미지 (Try Register Hit에서 정함)

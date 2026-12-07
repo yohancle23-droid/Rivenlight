@@ -118,6 +118,7 @@ private:
 	bool bCrossShown = false;
 	double LastAxeGhost = 0.0;
 	bool bLoggedAxe = false;
+	bool bAxeChargePlayed = false;   // 이번 공격에서 도끼 충전 소리를 틀었는지
 	void UpdateTelegraph(ACharacter* InBoss, double Now);
 	void PickChosenWindow(const UAnimMontage* Montage, const TArray<FHitWin>& Wins);
 

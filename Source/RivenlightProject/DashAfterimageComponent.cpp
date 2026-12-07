@@ -1,4 +1,6 @@
 #include "DashAfterimageComponent.h"
+#include "RivenSoundSubsystem.h"
+#include "GameFramework/Pawn.h"
 
 #include "Components/PoseableMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -95,6 +97,14 @@ void UDashAfterimageComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
 			if (!bInDash)
 			{
 				bInDash = true;
+				// 플레이어 대시일 때만 소리 (보스 돌진은 공격 쪽에서 낸다)
+				if (const APawn* DashPawn = Cast<APawn>(Owner))
+				{
+					if (DashPawn->IsPlayerControlled())
+					{
+						URivenSoundSubsystem::Play(this, TEXT("PlayerDash"));
+					}
+				}
 				GhostsThisDash = 0;
 				PeakSpeedThisDash = 0.f;
 				LastSpawnSeconds = -1.0;
