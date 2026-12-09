@@ -15,6 +15,7 @@ public class RivenlightProject : ModuleRules
 			"Niagara",
 			"EnhancedInput",
 			"AIModule",
+			"GameplayTasks",
 			"UMG",
 			"Slate",
 			"SlateCore"
