@@ -26,6 +26,7 @@
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "RivenSoundSubsystem.h"
 #include "TableValueLibrary.h"
 
@@ -232,6 +233,7 @@ void UPerfectDodgeSubsystem::Tick(float DeltaTime)
 	ACharacter* Player = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
 	ACharacter* B = FindBoss(Now);
 
+	UpdateBossFacing(B, Player, DeltaTime);
 	UpdateTelegraph(B, Now);
 	UpdateStep(Now);
 	UpdateStepFx(Now);
@@ -241,7 +243,140 @@ void UPerfectDodgeSubsystem::Tick(float DeltaTime)
 		UpdateDashDetect(Player, B, DeltaTime, Now);
 	}
 	UpdateEffects(B, Now);
+	UpdateShield(B);
 	UpdateDodgeBody(Now);
+}
+
+// ---------------- 방어막 ----------------
+
+void UPerfectDodgeSubsystem::UpdateShield(ACharacter* InBoss)
+{
+	// 무적 중에는 보스 트레이스가 플레이어를 못 찾아 피해·피격 동작이 없다. "닿았다"는 여기서 따로 본다
+	ACharacter* P = bInvulnerable ? InvulnPlayer.Get() : nullptr;
+	UAnimMontage* M = nullptr;
+	float Pos = 0.f;
+	const TArray<FHitWin>* Wins = nullptr;
+	int32 Win = -1;
+	if (P && InBoss && GetBossAttack(InBoss, M, Pos, Wins))
+	{
+		for (int32 i = 0; i < Wins->Num(); ++i)
+		{
+			if (Pos >= (*Wins)[i].Start && Pos <= (*Wins)[i].End)
+			{
+				Win = i;
+			}
+		}
+	}
+	if (Win < 0)
+	{
+		ShieldWeaponPrev.Reset();
+		if (!P)
+		{
+			ShieldMontage = nullptr;
+		}
+		return;
+	}
+	// 같은 타에는 한 번만 (같은 공격이 처음부터 다시 틀어지면 새로 본다)
+	if (ShieldMontage.Get() == M && ShieldWin == Win && Pos >= ShieldLastPos)
+	{
+		ShieldLastPos = Pos;
+		return;
+	}
+
+	// 1) 도끼가 지난 프레임에서 지금까지 지나간 선이 플레이어 몸(세로 선)에 가까운가
+	const FVector Center = P->GetActorLocation();
+	const float HalfHeight = P->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const float Radius = P->GetCapsuleComponent()->GetScaledCapsuleRadius();
+	const FVector Top = Center + FVector(0.f, 0.f, HalfHeight);
+	const FVector Bottom = Center - FVector(0.f, 0.f, HalfHeight);
+	bool bByWeapon = false;
+	TArray<UStaticMeshComponent*> Weapons;
+	InBoss->GetComponents<UStaticMeshComponent>(Weapons);
+	for (UStaticMeshComponent* W : Weapons)
+	{
+		if (!W || !W->GetStaticMesh() || !W->IsAttachedTo(InBoss->GetMesh()))
+		{
+			continue;
+		}
+		const FVector Now3 = W->Bounds.Origin;
+		const FVector* Prev = ShieldWeaponPrev.Find(W);
+		FVector OnWeapon, OnBody;
+		FMath::SegmentDistToSegmentSafe(Prev ? *Prev : Now3, Now3, Bottom, Top, OnWeapon, OnBody);
+		bByWeapon |= FVector::Dist(OnWeapon, OnBody) <= Radius + W->Bounds.SphereRadius * 0.6f;
+		ShieldWeaponPrev.Add(W, Now3);
+	}
+	// 2) 도끼 위치로 못 잡아도, 타격 중에 보스 바로 앞에 서 있으면 맞을 자리로 본다
+	const FVector ToPlayer = (Center - InBoss->GetActorLocation()).GetSafeNormal2D();
+	const bool bInFront = FVector::Dist2D(Center, InBoss->GetActorLocation()) <= Tune(TEXT("SHIELD_REACH"), 260.f)
+		&& FVector::DotProduct(InBoss->GetActorForwardVector().GetSafeNormal2D(), ToPlayer) > 0.5f;
+	if (!bByWeapon && !bInFront)
+	{
+		return;
+	}
+
+	ShieldMontage = M;
+	ShieldWin = Win;
+	ShieldLastPos = Pos;
+	if (UDamageFloaterSubsystem* Floater = GetWorld() ? GetWorld()->GetSubsystem<UDamageFloaterSubsystem>() : nullptr)
+	{
+		// 보스 쪽으로 몸 앞에 세운다
+		Floater->ShowShield(Center - ToPlayer * 60.f, FLinearColor(0.3f, 0.7f, 1.f, 1.f), Tune(TEXT("SHIELD_SECONDS"), 0.4f));
+	}
+	URivenSoundSubsystem::Play(this, TEXT("HitArmor"));
+	DebugLine(FString::Printf(TEXT("[극한회피] 방어막  %s %d타 (%s)"), *M->GetName(), Win + 1,
+		bByWeapon ? TEXT("도끼") : TEXT("앞")), FColor::Cyan);
+}
+
+// ---------------- 보스 몸 방향 ----------------
+
+void UPerfectDodgeSubsystem::UpdateBossFacing(ACharacter* InBoss, ACharacter* Player, float DeltaTime)
+{
+	UAnimMontage* M = nullptr;
+	float Pos = 0.f;
+	const TArray<FHitWin>* Wins = nullptr;
+	UCharacterMovementComponent* Move = InBoss ? InBoss->GetCharacterMovement() : nullptr;
+	// 전조 동안에는 반드시 플레이어를 보게, 뒤에 있어도 전조 안에 다 도는 속도(720도/초 = 반 바퀴 0.25초)
+	const float Rate = UTableValueLibrary::GetTuning(TEXT("BOSS_ATTACK_TURN_RATE"), 720.f);
+	// 돌진 베기도 전조 동안에는 본다. 돌진 경로는 돌진 태스크가 정하므로 여기서는 몸 방향만 돌린다
+	const bool bAttacking = Move && Player && Rate > 0.f && GetBossAttack(InBoss, M, Pos, Wins);
+
+	// 공격하는 동안은 엔진의 자동 회전(컨트롤러 방향 따라 돌기)을 꺼야 아래의 "방향 고정"이 지켜진다
+	if (!bAttacking)
+	{
+		if (bFacingOverride && Move)
+		{
+			Move->bUseControllerDesiredRotation = true;
+		}
+		bFacingOverride = false;
+		return;
+	}
+	if (!bFacingOverride && Move->bUseControllerDesiredRotation)
+	{
+		Move->bUseControllerDesiredRotation = false;
+		bFacingOverride = true;
+	}
+
+	if (Pos > Wins->Last().End)
+	{
+		return; // 후딜에는 돌지 않는다 (반격 틈)
+	}
+	const float Lead = UTableValueLibrary::GetTuning(TEXT("BOSS_ATTACK_TURN_LOCK_LEAD"), 0.15f);
+	for (const FHitWin& W : *Wins)
+	{
+		if (Pos >= W.Start - Lead && Pos <= W.End)
+		{
+			return; // 휘두르는 동안은 방향 고정 → 옆으로 빠지면 피해진다
+		}
+	}
+	const FVector To = Player->GetActorLocation() - InBoss->GetActorLocation();
+	if (To.SizeSquared2D() < 1.f)
+	{
+		return;
+	}
+	FRotator Rot = InBoss->GetActorRotation();
+	// 그림자 밟기로 느려진 동안에는 도는 속도도 같이 느려진다
+	Rot.Yaw = FMath::FixedTurn(Rot.Yaw, To.Rotation().Yaw, Rate * DeltaTime * InBoss->CustomTimeDilation);
+	InBoss->SetActorRotation(Rot);
 }
 
 // ---------------- 전조 ----------------
@@ -370,7 +505,7 @@ void UPerfectDodgeSubsystem::UpdateDashDetect(ACharacter* Player, ACharacter* In
 
 void UPerfectDodgeSubsystem::OnDashStart(ACharacter* Player, ACharacter* InBoss, double Now)
 {
-	if (bInvulnerable || !InBoss)
+	if (!InBoss)
 	{
 		return;
 	}
@@ -381,6 +516,10 @@ void UPerfectDodgeSubsystem::OnDashStart(ACharacter* Player, ACharacter* InBoss,
 	if (!GetBossAttack(InBoss, M, Pos, Wins))
 	{
 		return; // 보스가 판정 구간이 있는 공격 중이 아니면 그냥 대시
+	}
+	if (bInvulnerable && M == InvulnMontage.Get())
+	{
+		return; // 이미 회피에 성공한 공격
 	}
 
 	const float Dist = FVector::Dist2D(Player->GetActorLocation(), InBoss->GetActorLocation());
@@ -407,7 +546,7 @@ void UPerfectDodgeSubsystem::OnDashStart(ACharacter* Player, ACharacter* InBoss,
 		{
 			DebugLine(FString::Printf(TEXT("[극한회피] 성공  %s %d타  몽타주 %.2f초 (구간 %.2f~%.2f)  거리 %.0f"),
 				*M->GetName(), i + 1, Pos, W.Start - Pre, W.Start + Post, Dist), FColor::Cyan);
-			BeginPerfectDodge(Player, M, W.End, Now);
+			BeginPerfectDodge(Player, M, Pos, Now);
 		}
 		return;
 	}
@@ -417,21 +556,25 @@ void UPerfectDodgeSubsystem::OnDashStart(ACharacter* Player, ACharacter* InBoss,
 	}
 }
 
-void UPerfectDodgeSubsystem::BeginPerfectDodge(ACharacter* Player, UAnimMontage* Montage, float HitEnd, double Now)
+void UPerfectDodgeSubsystem::BeginPerfectDodge(ACharacter* Player, UAnimMontage* Montage, float Pos, double Now)
 {
 	UWorld* World = GetWorld();
 
-	// 무적: 이 타격이 끝날 때까지
+	// 무적: 회피한 공격이 끝날 때까지(연타의 남은 타 포함) + 그림자 밟기를 쓸 수 있는 시간
+	if (!bInvulnerable)
+	{
+		bPrevCanBeDamaged = Player->CanBeDamaged();
+	}
 	bInvulnerable = true;
 	InvulnPlayer = Player;
-	bPrevCanBeDamaged = Player->CanBeDamaged();
 	Player->SetCanBeDamaged(false);
 	// 피해는 엔진 Apply Damage가 아니라 보스 트레이스(오브젝트 타입 검사) -> 블루프린트 TakeDamage로 들어오므로
 	// CanBeDamaged로는 막히지 않는다. 피격 판정 컴포넌트의 오브젝트 타입을 바꿔 보스 트레이스가 못 찾게 한다 (피격 리액션도 안 생김)
 	HideFromTraces(Player);
 	InvulnMontage = Montage;
-	InvulnEndPos = HitEnd + 0.1f;
-	InvulnCapSeconds = Now + Tune(TEXT("INVULN_MAX_SECONDS"), 3.f);
+	InvulnLastPos = Pos;
+	InvulnHoldUntil = Now + Tune(TEXT("COUNTER_SECONDS"), 1.2f);
+	InvulnCapSeconds = Now + Tune(TEXT("INVULN_MAX_SECONDS"), 6.f);
 
 	// 세상 느리게, 플레이어는 제 속도
 	SlowScale = FMath::Clamp(Tune(TEXT("SLOW_SCALE"), 0.25f), 0.05f, 1.f);
@@ -587,14 +730,23 @@ void UPerfectDodgeSubsystem::UpdateDodgeBody(double Now)
 
 void UPerfectDodgeSubsystem::UpdateEffects(ACharacter* InBoss, double Now)
 {
-	// 무적: 같은 공격의 타격 구간이 끝나면 해제
+	// 무적: 회피한 공격과 그림자 밟기가 모두 끝나면 해제 (INVULN_MAX_SECONDS는 안전장치)
 	if (bInvulnerable)
 	{
 		UAnimMontage* M = nullptr;
 		float Pos = 0.f;
 		const TArray<FHitWin>* Wins = nullptr;
-		const bool bSameAttack = InBoss && GetBossAttack(InBoss, M, Pos, Wins) && M == InvulnMontage.Get();
-		if (!bSameAttack || Pos > InvulnEndPos || Now > InvulnCapSeconds)
+		const bool bSameAttack = InBoss && GetBossAttack(InBoss, M, Pos, Wins)
+			&& M == InvulnMontage.Get() && Pos >= InvulnLastPos - 0.05f;
+		if (bSameAttack)
+		{
+			InvulnLastPos = Pos;
+		}
+		else
+		{
+			InvulnMontage = nullptr; // 그 공격은 끝났다
+		}
+		if ((!bSameAttack && !bStepping && Now >= InvulnHoldUntil) || Now > InvulnCapSeconds)
 		{
 			EndInvuln();
 		}
@@ -801,6 +953,12 @@ bool UPerfectDodgeSubsystem::TryShadowStep(ACharacter* Player)
 
 	// 연출: 흑백 + 속도선·어두운 가장자리·시야각 + 검은 그림자 연기 + 글자 (번개·보라 구체는 뺌: 포커싱이 흐트러진다는 사용자 판단)
 	const float FxSeconds = Tune(TEXT("STEP_FX_SECONDS"), 1.3f);
+	// 파고드는 연출 동안에는 맞지 않는다
+	if (bInvulnerable)
+	{
+		InvulnHoldUntil = FMath::Max(InvulnHoldUntil, Now + FxSeconds);
+		InvulnCapSeconds = FMath::Max(InvulnCapSeconds, InvulnHoldUntil);
+	}
 	BeginGray(Player, Now, FxSeconds);
 	BeginStepFx(Player, Now, FxSeconds);
 	ShowLabel(Player->GetActorLocation() + FVector(0.f, 0.f, 120.f), TEXT("그림자 밟기"), FLinearColor(0.95f, 0.95f, 0.97f, 1.f), FLinearColor(0.05f, 0.05f, 0.08f, 0.95f));

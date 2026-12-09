@@ -25,7 +25,7 @@ class UPrimitiveComponent;
 // 판정: 십자 전조가 뜬 타에서만. 플레이어가 극한 회피 키(Left Shift, 대시는 Space)를 누르는 순간 몽타주 위치가 (타격 시작 - PRE) ~ (타격 시작 + POST) 안이고
 //       거리가 RANGE 안이면 성공.
 // 성공: 세상 느리게(플레이어는 제 속도) + 흑백 + 글자 + 푸른 몸 빛(잔상) + 푸른 전기 + 고리 + 빛줄기
-//       + 그 타격이 끝날 때까지 무적(Can Be Damaged 끄기).
+//       + 그 공격이 끝날 때까지(그림자 밟기를 쓰면 그 연출까지) 무적.
 // 그림자 밟기: 성공 후 COUNTER_SECONDS 안에 공격하면 지금 있는 쪽에서 보스 앞으로 파고들고,
 //       속도선(흰색+검은 그림자 줄기)·흑백·가장자리 어둡게·시야각·전기 연출을 STEP_FX_SECONDS 동안 건다.
 //       보스에게는 행동 속도 감소 + 받는 피해 증가 디버프.
@@ -109,7 +109,11 @@ private:
 	bool bPlayerDashing = false;
 	void UpdateDashDetect(ACharacter* Player, ACharacter* InBoss, float DeltaTime, double Now);
 	void OnDashStart(ACharacter* Player, ACharacter* InBoss, double Now);
-	void BeginPerfectDodge(ACharacter* Player, UAnimMontage* Montage, float HitEnd, double Now);
+	void BeginPerfectDodge(ACharacter* Player, UAnimMontage* Montage, float Pos, double Now);
+
+	// 보스 몸 방향: 공격 준비 중과 연타 사이에는 플레이어를 따라 돌고, 타격 직전~타격 중과 마지막 타격 뒤(후딜)에는 고정 (T-43)
+	void UpdateBossFacing(ACharacter* InBoss, ACharacter* Player, float DeltaTime);
+	bool bFacingOverride = false; // 보스 자동 회전을 잠시 꺼 둔 상태
 
 	// 전조
 	TWeakObjectPtr<UAnimMontage> TeleMontage;
@@ -125,8 +129,16 @@ private:
 	bool bPrevCanBeDamaged = true;
 	TWeakObjectPtr<ACharacter> InvulnPlayer;
 	TWeakObjectPtr<UAnimMontage> InvulnMontage;
-	float InvulnEndPos = 0.f;
+	float InvulnLastPos = 0.f;      // 회피한 공격이 처음부터 다시 틀어졌는지 보는 값
+	double InvulnHoldUntil = 0.0;   // 그 공격이 먼저 끝나도 최소 이때까지는 무적 (그림자 밟기용)
 	double InvulnCapSeconds = 0.0;
+
+	// 방어막: 무적 중에 보스 공격이 닿는 순간 한 타에 한 번 번쩍인다 (T-47)
+	void UpdateShield(ACharacter* InBoss);
+	TWeakObjectPtr<UAnimMontage> ShieldMontage;
+	int32 ShieldWin = -1;
+	float ShieldLastPos = -1.f;
+	TMap<TWeakObjectPtr<UStaticMeshComponent>, FVector> ShieldWeaponPrev;
 
 	bool bSlowOn = false;
 	float SlowScale = 1.f;

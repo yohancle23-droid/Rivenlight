@@ -12,6 +12,7 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "Kismet/GameplayStatics.h"
+#include "PerfectDodgeSubsystem.h"
 #include "Sound/SoundWave.h"
 #include "TableValueLibrary.h"
 
@@ -253,6 +254,11 @@ void URivenSoundSubsystem::UpdatePlayerHit()
 				const UAnimInstance* BA = It->GetMesh() ? It->GetMesh()->GetAnimInstance() : nullptr;
 				const UAnimMontage* BM = BA ? BA->GetCurrentActiveMontage() : nullptr;
 				bHeavy = BM && BM->GetName().Contains(TEXT("Dash"));
+				// 맞은 기록: 무적 중에 맞으면 여기에 "무적 중"으로 남는다
+				const UPerfectDodgeSubsystem* Dodge = World->GetSubsystem<UPerfectDodgeSubsystem>();
+				UE_LOG(LogTemp, Log, TEXT("[피격] 보스 %s %.2f초  극한회피 %s"),
+					BM ? *BM->GetName() : TEXT("(공격 없음)"), BM ? BA->Montage_GetPosition(BM) : 0.f,
+					Dodge && Dodge->IsPerfectDodgeActive() ? TEXT("무적 중") : TEXT("무적 아님"));
 				break;
 			}
 		}

@@ -414,6 +414,116 @@ private:
 	int32 Salt = 0;
 };
 
+// 푸른 육각형 방어막 (T-47): 옅게 채운 큰 육각형 + 안쪽 벌집 칸 + 밝은 테두리
+class SHexShield : public SLeafWidget
+{
+public:
+	SLATE_BEGIN_ARGS(SHexShield) : _Color(FLinearColor::White) {}
+		SLATE_ARGUMENT(FLinearColor, Color)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs)
+	{
+		Color = InArgs._Color;
+	}
+
+	virtual FVector2D ComputeDesiredSize(float) const override
+	{
+		return FVector2D(380.0, 420.0);
+	}
+
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override
+	{
+		const FSlateBrush* White = FCoreStyle::Get().GetBrush("GenericWhiteBox");
+		const FSlateResourceHandle Handle = White->GetRenderingResource();
+		FVector2f UV(0.5f, 0.5f);
+		if (const FSlateShaderResourceProxy* Proxy = Handle.GetResourceProxy())
+		{
+			UV = Proxy->StartUV + Proxy->SizeUV * 0.5f;
+		}
+		const FSlateRenderTransform& Xf = AllottedGeometry.GetAccumulatedRenderTransform();
+		const FVector2f Center = FVector2f(AllottedGeometry.GetLocalSize()) * 0.5f;
+		const float R = Center.Y * 0.92f;
+		const FLinearColor Tint = InWidgetStyle.GetColorAndOpacityTint();
+
+		TArray<FSlateVertex> Verts;
+		TArray<SlateIndex> Indexes;
+		auto Corner = [](const FVector2f& C, float Radius, int32 i)
+		{
+			const float A = -PI * 0.5f + i * PI / 3.f; // 위가 뾰족한 육각형
+			return C + FVector2f(FMath::Cos(A), FMath::Sin(A)) * Radius;
+		};
+		auto AddSeg = [&](const FVector2f& A, const FVector2f& B, float Half, const FLinearColor& C)
+		{
+			const FVector2f Dir = (B - A).GetSafeNormal();
+			const FVector2f Perp(-Dir.Y, Dir.X);
+			const FColor Col = (C * Tint).ToFColor(true);
+			const SlateIndex Base = SlateIndex(Verts.Num());
+			Verts.Add(FSlateVertex::Make(Xf, A + Perp * Half, UV, UV, Col));
+			Verts.Add(FSlateVertex::Make(Xf, A - Perp * Half, UV, UV, Col));
+			Verts.Add(FSlateVertex::Make(Xf, B - Perp * Half, UV, UV, Col));
+			Verts.Add(FSlateVertex::Make(Xf, B + Perp * Half, UV, UV, Col));
+			Indexes.Append({ Base, SlateIndex(Base + 1), SlateIndex(Base + 2), Base, SlateIndex(Base + 2), SlateIndex(Base + 3) });
+		};
+
+		// 옅은 면: 가운데는 거의 투명하고 가장자리로 갈수록 진하게 (캐릭터가 비쳐 보이게)
+		FLinearColor Mid = Color;
+		Mid.A = 0.04f;
+		FLinearColor Edge = Color;
+		Edge.A = 0.3f;
+		for (int32 i = 0; i < 6; ++i)
+		{
+			const SlateIndex Base = SlateIndex(Verts.Num());
+			Verts.Add(FSlateVertex::Make(Xf, Center, UV, UV, (Mid * Tint).ToFColor(true)));
+			Verts.Add(FSlateVertex::Make(Xf, Corner(Center, R, i), UV, UV, (Edge * Tint).ToFColor(true)));
+			Verts.Add(FSlateVertex::Make(Xf, Corner(Center, R, i + 1), UV, UV, (Edge * Tint).ToFColor(true)));
+			Indexes.Append({ Base, SlateIndex(Base + 1), SlateIndex(Base + 2) });
+		}
+
+		// 벌집 칸
+		const float Cell = R / 5.f;
+		FLinearColor Grid = Color;
+		Grid.A = 0.4f;
+		for (int32 Row = -4; Row <= 4; ++Row)
+		{
+			for (int32 Col = -4; Col <= 4; ++Col)
+			{
+				const FVector2f Offset((Col + ((Row & 1) ? 0.5f : 0.f)) * Cell * 1.732f, Row * Cell * 1.5f);
+				if (Offset.Size() > R * 0.72f)
+				{
+					continue;
+				}
+				for (int32 i = 0; i < 6; ++i)
+				{
+					AddSeg(Corner(Center + Offset, Cell, i), Corner(Center + Offset, Cell, i + 1), 1.f, Grid);
+				}
+			}
+		}
+
+		// 테두리: 넓고 옅은 번짐 → 색 → 흰 심
+		FLinearColor Halo = Color;
+		Halo.A = 0.22f;
+		FLinearColor Glow = Color;
+		Glow.A = 0.75f;
+		FLinearColor Core = FMath::Lerp(Color, FLinearColor::White, 0.75f);
+		Core.A = 1.f;
+		for (int32 i = 0; i < 6; ++i)
+		{
+			const FVector2f A = Corner(Center, R, i);
+			const FVector2f B = Corner(Center, R, i + 1);
+			AddSeg(A, B, 13.f, Halo);
+			AddSeg(A, B, 5.f, Glow);
+			AddSeg(A, B, 2.f, Core);
+		}
+		FSlateDrawElement::MakeCustomVerts(OutDrawElements, LayerId, Handle, Verts, Indexes, nullptr, 0, 0);
+		return LayerId;
+	}
+
+private:
+	FLinearColor Color;
+};
+
 // 화면 바깥에서 가운데로 몰려 들어오는 흰 속도선 (T-39 그림자 밟기). 그릴 때마다 시간에 맞춰 선이 안쪽으로 움직인다
 class SSpeedLines : public SLeafWidget
 {
@@ -1037,6 +1147,46 @@ void UDamageFloaterSubsystem::ShowRing(FVector WorldLocation, FLinearColor Color
 	F->bNoStack = true;
 
 	TSharedRef<SWidget> Root = SNew(SGroundRing).Color(Color).Size(bUpright ? FVector2D(340.0, 340.0) : FVector2D(420.0, 130.0)).InnerRatio(bUpright ? 0.9f : 0.72f);
+	Root->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
+	Root->SetVisibility(EVisibility::Collapsed);
+	F->Widget = Root;
+
+	TWeakPtr<FFloater> Weak = F;
+	Canvas->AddSlot()
+		.Offset(TAttribute<FMargin>::CreateLambda([Weak]()
+		{
+			if (TSharedPtr<FFloater> P = Weak.Pin())
+			{
+				return FMargin(P->Position.X, P->Position.Y, 0.f, 0.f);
+			}
+			return FMargin(-3000.f, -3000.f, 0.f, 0.f);
+		}))
+		.Alignment(FVector2D(0.5f, 0.5f))
+		.AutoSize(true)
+		[
+			Root
+		];
+
+	Floaters.Add(F);
+}
+
+void UDamageFloaterSubsystem::ShowShield(FVector WorldLocation, FLinearColor Color, float LifeSeconds)
+{
+	if (!EnsureCanvas())
+	{
+		return;
+	}
+
+	TSharedPtr<FFloater> F = MakeShared<FFloater>();
+	F->WorldLocation = WorldLocation;
+	F->StartSeconds = FPlatformTime::Seconds();
+	F->LifeSeconds = FMath::Max(LifeSeconds, 0.1f);
+	F->Rise = 0.f;
+	F->PopFrom = 0.7f;   // 살짝 작게 시작해 팽팽하게 펴진다
+	F->PopTime = 0.15f;
+	F->bNoStack = true;
+
+	TSharedRef<SWidget> Root = SNew(SHexShield).Color(Color);
 	Root->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
 	Root->SetVisibility(EVisibility::Collapsed);
 	F->Widget = Root;

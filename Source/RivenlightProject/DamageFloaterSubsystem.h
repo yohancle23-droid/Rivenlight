@@ -37,6 +37,9 @@ public:
 	// WorldLocation(발밑)에 바닥처럼 납작한 고리가 퍼진다 (극한 회피, T-39)
 	void ShowRing(FVector WorldLocation, FLinearColor Color, float LifeSeconds, bool bUpright = false);
 
+	// WorldLocation에 푸른 육각형 방어막이 번쩍인다 (극한 회피 무적 중에 공격이 닿는 순간, T-47)
+	void ShowShield(FVector WorldLocation, FLinearColor Color, float LifeSeconds);
+
 	// 화면 전체에 바깥에서 가운데로 몰리는 흰 속도선 (그림자 밟기, T-39)
 	void ShowSpeedLines(float LifeSeconds);
 
