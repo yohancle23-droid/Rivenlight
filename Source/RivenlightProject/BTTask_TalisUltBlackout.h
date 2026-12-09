@@ -1,0 +1,111 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "BehaviorTree/BTTaskNode.h"
+#include "BTTask_TalisUltBlackout.generated.h"
+
+class UNiagaraSystem;
+
+// 암막난격의 "암막(은신)" 구간 (T-49b, FX는 T-49f 1차).
+// 화면을 어둡게 하고 HideSeconds만큼 기다린 뒤, 반드시 원래대로 돌려 놓고 성공으로 끝난다.
+// 도중에 BT가 이 태스크를 끊어도(중단) 같은 복원 코드가 실행된다.
+//
+// 연출 (레퍼런스: 어두운 눈밭에서 빛이 깜빡이고, 보스는 빛줄기와 윤곽으로만 보이다가 빛이 쏟아지며 나타남)
+//   - 어두워지는 동안 일정 간격으로 화면이 번쩍 밝아졌다 돌아온다 (빛 깜빡임) + 번개 FX
+//   - 보스 몸에 빛줄기 FX를 붙여 둔다 (보스는 기본적으로 숨기지 않는다)
+//   - 끝날 때 하얗게 번쩍이며 나타난다
+// 시작과 끝 시각을 로그와 화면에 찍어서 실제로 몇 초였는지 숫자로 확인할 수 있다.
+UCLASS(meta = (DisplayName = "Talis Ult Blackout (암막: 어두워짐 + FX)"))
+class RIVENLIGHTPROJECT_API UBTTask_TalisUltBlackout : public UBTTaskNode
+{
+	GENERATED_BODY()
+
+public:
+	UBTTask_TalisUltBlackout();
+
+	// 숨어 있는 시간 (초). 기획서의 "암막 후 3초에 돌격"
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult", meta = (ClampMin = "0.1"))
+	float HideSeconds = 3.f;
+
+	// 화면이 어두워지는 정도 (0~1, 1이면 완전히 까맣다)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float DarkAlpha = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult", meta = (ClampMin = "0.0"))
+	float FadeInSeconds = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult", meta = (ClampMin = "0.0"))
+	float FadeOutSeconds = 0.2f;
+
+	// 보스를 완전히 숨길지. 기본은 끔: 어둠 속에서 윤곽이 희미하게 보여야 한다
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult")
+	bool bHideBoss = true;
+
+	// 시작과 끝을 화면에도 띄운다 (로그는 항상 남는다)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult")
+	bool bShowDebugMessage = true;
+
+	// ---- 조명 (세상은 어둡게, 보스만 빛을 받게) ----
+	// 암막 동안 맵 조명(방향광, 점광, 스폿광, 스카이라이트)을 원래의 몇 배로 낮출지 (0이면 완전 암흑)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Light", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float WorldLightScale = 0.08f;
+
+	// 보스에게 붙이는 점조명 밝기 / 반경(cm) / 색. 밝기 0이면 안 붙임
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Light", meta = (ClampMin = "0.0"))
+	float BossLightIntensity = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Light", meta = (ClampMin = "0.0"))
+	float BossLightRadius = 700.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Light")
+	FLinearColor BossLightColor = FLinearColor(0.65f, 0.8f, 1.f);
+
+	// ---- FX ----
+	// 어두운 동안 빛이 깜빡이는 간격 (초, 최소~최대 사이 무작위)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX", meta = (ClampMin = "0.1"))
+	FVector2D FlickerInterval = FVector2D(0.6, 1.2);
+
+	// 깜빡일 때 화면이 얼마나 밝아지는지 (1이면 어두워짐이 거의 사라짐)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float FlickerStrength = 0.65f;
+
+	// ---- 나타남 (빛이 쏟아지며 풀림) ----
+	// 숨은 구간이 끝난 뒤 이어지는 시간 (초). 보스가 나타나고 맵 조명이 치솟았다가 서서히 원래대로 풀린다
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Reveal", meta = (ClampMin = "0.2"))
+	float RevealSeconds = 1.0f;
+
+	// 치솟는 조명 밝기 (원래 밝기의 몇 배). 높일수록 하얗게 날아간다
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Reveal", meta = (ClampMin = "1.0"))
+	float FloodPeak = 3.0f;
+
+	// 조명이 치솟는 데 걸리는 시간 (초)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Reveal", meta = (ClampMin = "0.05"))
+	float FloodRiseSeconds = 0.25f;
+
+	// 나타날 때 화면에 얹는 흰 안개막 정도 (0이면 끔). 번짐을 더한다
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Reveal", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float RevealFlashAlpha = 0.3f;
+
+	// 보스 몸에 붙이는 빛줄기 FX (비어 있으면 안 붙임)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX")
+	TSoftObjectPtr<UNiagaraSystem> StreakFx;
+
+	// 깜빡일 때 보스 근처에 떨어뜨리는 번개 FX (비어 있으면 안 함)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX")
+	TSoftObjectPtr<UNiagaraSystem> BoltFx;
+
+	// 번개가 떨어지는 반경 (cm)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX", meta = (ClampMin = "0.0"))
+	float BoltRadius = 350.f;
+
+protected:
+	virtual EBTNodeResult::Type ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory) override;
+	virtual EBTNodeResult::Type AbortTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory) override;
+	virtual void TickTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, float DeltaSeconds) override;
+	virtual void OnTaskFinished(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, EBTNodeResult::Type TaskResult) override;
+	virtual uint16 GetInstanceMemorySize() const override;
+	virtual FString GetStaticDescription() const override;
+
+private:
+	void Restore(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, const TCHAR* Why);
+};

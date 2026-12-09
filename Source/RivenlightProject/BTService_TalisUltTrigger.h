@@ -43,15 +43,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult")
 	FName DeadKeyName = TEXT("IsDead");
 
-	// 변수를 못 찾았을 때 화면에 경고를 띄운다
+	// 변수를 못 찾았을 때 / 발동했을 때 화면에 글자를 띄운다
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult")
 	bool bShowDebugMessage = true;
+
+	// 시험용: 보스 HP 퍼센트와 사용 횟수를 화면 왼쪽 위에 계속 보여 준다 (촬영 때는 끈다)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult")
+	bool bShowHpLine = true;
 
 protected:
 	virtual void TickNode(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, float DeltaSeconds) override;
 	virtual FString GetStaticDescription() const override;
 
 private:
+	static constexpr uint64 HpLineKey = 770031;
 	static bool ReadNumberVariable(const UObject* Object, FName VariableName, double& OutValue);
 	bool bWarned = false;
 };

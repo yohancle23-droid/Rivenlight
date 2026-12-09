@@ -53,12 +53,6 @@ void UBTService_TalisUltTrigger::TickNode(UBehaviorTreeComponent& OwnerComp, uin
 		return;
 	}
 
-	// 죽었거나 이미 발동 표시가 켜져 있으면 할 일이 없다
-	if (BB->GetValueAsBool(DeadKeyName) || BB->GetValueAsBool(PendingKeyName))
-	{
-		return;
-	}
-
 	double Hp = 0.0;
 	double MaxHp = 0.0;
 	if (!ReadNumberVariable(Pawn, HpVariableName, Hp) || !ReadNumberVariable(Pawn, MaxHpVariableName, MaxHp) || MaxHp <= 0.0)
@@ -79,6 +73,21 @@ void UBTService_TalisUltTrigger::TickNode(UBehaviorTreeComponent& OwnerComp, uin
 
 	const float Ratio = static_cast<float>(Hp / MaxHp);
 	const int32 Count = BB->GetValueAsInt(CountKeyName);
+	const bool bPending = BB->GetValueAsBool(PendingKeyName);
+
+	// 시험용: 보스 HP 퍼센트와 암막난격 상태를 화면 왼쪽 위에 계속 보여 준다 (촬영 때는 bShowHpLine을 끈다)
+	if (bShowHpLine && GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(HpLineKey, 0.35f, FColor::Cyan,
+			FString::Printf(TEXT("보스 HP %.0f%%  |  암막난격 사용 %d/2  |  발동 표시 %s  (발동선 %.0f%% / %.0f%%)"),
+				Ratio * 100.f, Count, bPending ? TEXT("ON") : TEXT("off"), FirstThreshold * 100.f, SecondThreshold * 100.f));
+	}
+
+	// 죽었거나 이미 발동 표시가 켜져 있으면 더 할 일이 없다
+	if (bPending || BB->GetValueAsBool(DeadKeyName))
+	{
+		return;
+	}
 
 	const bool bFirst = (Count == 0 && Ratio <= FirstThreshold);
 	const bool bSecond = (Count == 1 && Ratio <= SecondThreshold);
