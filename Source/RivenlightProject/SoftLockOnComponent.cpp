@@ -392,14 +392,17 @@ void USoftLockOnComponent::TickLockOn(float DeltaTime)
 		SetLockedTarget(nullptr, TEXT("대상 없음"));
 		return;
 	}
-	if (BreakDistanceCm > 0.f && FVector::Dist2D(Owner->GetActorLocation(), Target->GetActorLocation()) > BreakDistanceCm)
+	// 암막난격 중(보스에 UltBlackout 태그)에는 보스가 멀리 순간이동하므로 거리로는 풀지 않고, 조준점을 작게 그린다
+	const bool bUlt = Target->ActorHasTag(TEXT("UltBlackout"));
+
+	if (!bUlt && BreakDistanceCm > 0.f && FVector::Dist2D(Owner->GetActorLocation(), Target->GetActorLocation()) > BreakDistanceCm)
 	{
 		SetLockedTarget(nullptr, TEXT("멀어짐"));
 		return;
 	}
 
 	// 대상이 숨어 있으면(암막난격) 카메라도 따라가지 않고 조준점도 그리지 않는다: 위치를 알려 주게 된다
-	if (Target->IsHidden())
+	if (Target->IsHidden() && !bUlt) // 암막난격은 숨어 있는 동안에도 락온을 유지한다
 	{
 		return;
 	}
@@ -434,14 +437,15 @@ void USoftLockOnComponent::TickLockOn(float DeltaTime)
 	const FVector M = Target->GetActorLocation() + FVector(0.f, 0.f, MarkerHeightCm);
 	// 거리에 비례해 키워서 화면에서는 늘 같은 크기로 보이게
 	const float Scale = FMath::Max(FVector::Dist(CamLoc, M), 100.f) / 1000.f;
-	const float R = MarkerRadiusAt10m * Scale;
+	const float Shrink = bUlt ? FMath::Clamp(UTableValueLibrary::GetTuning(FName(TEXT("LOCKON_ULT_SCALE")), 0.45f), 0.1f, 1.f) : 1.f;
+	const float R = MarkerRadiusAt10m * Scale * Shrink;
 
 	UWorld* World = GetWorld();
-	DrawDebugCircle(World, M, R, 40, MarkerColor, false, -1.f, SDPG_Foreground, 1.5f * Scale, Right, Up, false);
+	DrawDebugCircle(World, M, R, 40, MarkerColor, false, -1.f, SDPG_Foreground, 1.5f * Scale * Shrink, Right, Up, false);
 
 	// 안쪽 흰 점: 화면 픽셀 크기로 고정되어 거리와 상관없이 같은 크기, 항상 맨 앞에 그려짐
 	// (처음엔 얇은 상자 마름모로 그렸는데 3픽셀 정도로 작고 보스 몸에 가려져 안 보였음)
-	DrawDebugPoint(World, M, 7.f, FColor::White, false, -1.f, SDPG_Foreground);
+	DrawDebugPoint(World, M, 7.f * FMath::Max(Shrink, 0.4f), FColor::White, false, -1.f, SDPG_Foreground);
 }
 
 // ===================== 공통 =====================

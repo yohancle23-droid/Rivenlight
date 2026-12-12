@@ -21,6 +21,16 @@
 #include "Components/SkyLightComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "Components/CapsuleComponent.h"
+#include "TimerManager.h"
+#include "Components/AudioComponent.h"
+#include "Sound/SoundBase.h"
+#include "Animation/Skeleton.h"
+#include "Engine/SkeletalMesh.h"
+#include "RivenSoundSubsystem.h"
+#include "Components/BoxComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "EngineUtils.h"
@@ -67,9 +77,26 @@ namespace
 		TEnumAsByte<ERootMotionMode::Type> PrevRootMotion = ERootMotionMode::RootMotionFromMontagesOnly;
 		bool bRootMotionChanged = false;
 		TWeakObjectPtr<UCameraComponent> Camera;
+		TWeakObjectPtr<UNiagaraComponent> WeaponTrails[2]; // 휘두르는 동안만 켜는 양손 도끼 트레일
+		bool bTrailStarted = false;
+		bool bTrailStopped = false;
+		int32 bUseTrail = 1;
+		float StunSeconds = 1.5f; // 3타에 맞으면 기절하는 시간 (0=끔)
+		float StunSway = 9.f;     // 기절 중 비틀거리는 각도
+		float RainHeight = 500.f; // 플레이어 위 몇 cm에서 비를 뿌리는지
+		TWeakObjectPtr<UNiagaraComponent> Rain;
+		TWeakObjectPtr<UAudioComponent> RainSound;
+		float SoundVolume = 1.f;  // 연타 효과음 크기 (0=끔)
+		float SmokeScale = 1.5f;  // 내려찍을 때 피어오르는 흙먼지
+		int32 DustRing = 7;       // 둘레에 퍼지는 먼지 덩이 수
+		float DustRadius = 230.f; // 먼지가 퍼지는 반지름
 		float BaseFov = 90.f;
 		// 표(DT_System)에서 읽은 값
 		float StartDist = 900.f;
+		float BackDist = 220.f;   // 두 번째 발동의 1타: 플레이어 바로 뒤에 나타나는 거리
+		bool bCameraIgnored = false; // 바로 뒤에 설 때 보스가 카메라를 밀지 않게 잠깐 끈 상태
+		TEnumAsByte<ECollisionResponse> PrevCapsuleCamera = ECR_Block;
+		TEnumAsByte<ECollisionResponse> PrevMeshCamera = ECR_Block;
 		float StopDist = 170.f;
 		float HitRange = 330.f;
 		float HitDamage = 15.f;
@@ -77,26 +104,456 @@ namespace
 		float FovDelta = -15.f;
 		float ComboLight = 0.4f;
 		float GapSeconds = 0.3f;
+		float LeapTilt = 55.f;   // 도약할 때 몸을 앞으로 눕히는 각도
+		float LeapHeight = 70.f; // 도약할 때 몸을 띄우는 높이 (기획서 0.7m)
+		float HitFxScale = 1.5f; // 맞았을 때 불꽃 크기
+		float ShockScale = 1.5f; // 내려찍기 바닥 충격파 크기
+		float DebrisScale = 1.f; // 내려찍기 돌 파편 크기
+		float DashSeconds = 0.2f; // 달려드는 데 걸리는 시간 (짧을수록 빠름)
+		int32 FinishMotion = 1;  // 마지막 타 동작 번호
+		int32 RockCount = 14;    // 내려찍을 때 튀는 돌덩이 수
+		float RockScale = 2.5f;  // 돌덩이 크기 (1 = 약 13cm)
+		float HitStop = 0.08f;   // 내려찍는 순간 화면이 멈추는 시간
+		int32 SlamFx = 1;        // 내려찍기 FX 번호 (0=끔)
+		float SlamScale = 1.f;
+		int32 SwingFx = 1;       // 휘두르기 참격 번호 (0=끔)
+		float SwingScale = 2.f;
+		float SwingYaw = 0.f;    // 참격 방향 보정
+		float SwingRoll = 0.f;   // 참격 기울기 보정
+		int32 EntryFx = 1;       // 처음 덮칠 때의 보라 고리 번호 (0=끔)
+		float EntryScale = 1.f;
+		TWeakObjectPtr<USkeletalMeshComponent> Mesh;
+		FVector MeshBaseLoc = FVector::ZeroVector;
+		FQuat MeshBaseRot = FQuat::Identity;
 	};
 
 	// 연타 한 번. 첫 타의 동작은 BP(UltHideEnd)의 몽타주이고, 나머지는 여기서 클립을 바로 재생한다
 	struct FStrike
 	{
-		const TCHAR* Clip;  // nullptr이면 BP가 이미 재생한 몽타주를 쓴다
-		float ClipStart;    // 클립의 몇 초부터
-		float Duration;     // 이 타가 차지하는 시간
-		float HitAt;        // 이 타에서 몇 초에 맞는지
-		float DashStart;    // 돌진 시작/끝
-		float DashEnd;
-		float Angle;        // 첫 발동: 카메라 정면 기준 튀어나오는 방향 (0=정면 멀리, 180=등 뒤)
-		float AngleSecond;  // 두 번째 발동
+		const TCHAR* Clip = nullptr; // nullptr이면 BP가 이미 재생한 몽타주를 쓴다
+		float ClipStart = 0.f;       // 클립의 몇 초부터
+		float Duration = 1.f;        // 이 타가 차지하는 시간
+		float HitAt = 0.f;           // 이 타에서 몇 초에 맞는지
+		float DashStart = 0.f;       // 돌진 시작/끝
+		float DashEnd = 0.f;
+		float Angle = 0.f;           // 첫 발동: 카메라 정면 기준 튀어나오는 방향 (0=정면 멀리, 180=등 뒤)
+		float AngleSecond = 0.f;     // 두 번째 발동
+		float Lean = 0.f;            // 도약할 때 눕히는 정도 (0~1)
 	};
-	const FStrike GStrikes[] = {
-		{ nullptr, 0.f, 1.35f, 0.65f, 0.05f, 0.45f, 60.f, 180.f },
-		{ TEXT("/Game/BrutalDoubleAxeSet/Animation/UE5/Combo02.Combo02"), 1.3f, 1.15f, 0.52f, 0.02f, 0.40f, -85.f, 90.f },
-		{ TEXT("/Game/BrutalDoubleAxeSet/Animation/UE5/attack05.attack05"), 0.3f, 1.9f, 1.05f, 0.15f, 0.75f, 20.f, 180.f },
-	};
-	constexpr int32 GStrikeCount = UE_ARRAY_COUNT(GStrikes);
+	constexpr int32 GStrikeCount = 3;
+
+	// 타격 시점은 "돌진이 끝난 직후"로 맞춘다. 클립은 도끼가 가장 빠르게 지나가는 시각(Swing)이 타격 시점에 오도록 앞을 잘라 재생한다
+	FStrike GetStrike(const FUltBlackoutMemory& Mem, int32 Index)
+	{
+		FStrike S;
+		float Swing = 0.f;
+		if (Index == 0)
+		{
+			// 첫 타는 BP 몽타주(Combo04 2.17초부터). 두 번째 휘두름이 0.63초에 온다
+			S.DashStart = 0.58f - Mem.DashSeconds;
+			S.Duration = 1.2f;
+			S.Angle = 0.f;
+			S.AngleSecond = 180.f;
+			S.Lean = 1.f;
+		}
+		else if (Index == 1)
+		{
+			S.Clip = TEXT("/Game/BrutalDoubleAxeSet/Animation/UE5/Combo02.Combo02");
+			Swing = 1.8f;
+			S.DashStart = 0.2f;
+			S.Duration = 1.1f;
+			S.Angle = -30.f;
+			S.AngleSecond = 45.f;
+			S.Lean = 1.f;
+		}
+		else
+		{
+			// 마지막 타: 머리 위에서 내려찍는 동작. ULT_FINISH_MOTION으로 고른다
+			if (Mem.FinishMotion == 2)
+			{
+				S.Clip = TEXT("/Game/BrutalDoubleAxeSet/Animation/UE5/Combo03.Combo03");
+				Swing = 0.9f;
+			}
+			else if (Mem.FinishMotion == 3)
+			{
+				S.Clip = TEXT("/Game/BrutalDoubleAxeSet/Animation/UE5/attack02.attack02");
+				Swing = 0.8f;
+			}
+			else
+			{
+				S.Clip = TEXT("/Game/BrutalDoubleAxeSet/Animation/UE5/Combo01.Combo01");
+				Swing = 1.1f;
+			}
+			S.DashStart = 0.35f;
+			S.Duration = 1.5f;
+			S.Angle = 0.f;
+			S.AngleSecond = 0.f;
+			S.Lean = 0.6f;
+		}
+		S.DashEnd = S.DashStart + Mem.DashSeconds;
+		S.HitAt = S.DashEnd + 0.05f;
+		S.ClipStart = FMath::Max(Swing - S.HitAt, 0.f);
+		return S;
+	}
+
+	// 몸(메시)만 골반 높이를 중심으로 앞으로 눕히고 띄운다. 캡슐과 판정은 그대로 둔다. Weight 0이면 원래 자세
+	void SetLean(const FUltBlackoutMemory& Mem, float Weight)
+	{
+		USkeletalMeshComponent* Mesh = Mem.Mesh.Get();
+		if (!Mesh)
+		{
+			return;
+		}
+		const FQuat Tilt = FRotator(-Mem.LeapTilt * Weight, 0.f, 0.f).Quaternion();
+		const FVector Pelvis(0.f, 0.f, 95.f * Mesh->GetRelativeScale3D().Z);
+		const FVector Loc = Mem.MeshBaseLoc + Pelvis - Tilt.RotateVector(Pelvis) + FVector(0.f, 0.f, Mem.LeapHeight * Weight);
+		Mesh->SetRelativeLocationAndRotation(Loc, Tilt * Mem.MeshBaseRot);
+	}
+
+	// 한 번만 터지는 FX가 혹시 반복되는 에셋이어도 남지 않게 2초 뒤 지운다
+	void RemoveLater(UWorld* World, USceneComponent* Comp, float Delay = 2.f)
+	{
+		if (World && Comp)
+		{
+			FTimerHandle Handle;
+			World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(Comp, [Comp]() { Comp->DestroyComponent(); }), Delay, false);
+		}
+	}
+
+	// 맞은 자리의 불꽃과 붉은 섬광 (보스 모션과 같은 에셋 팩)
+	void SpawnHitFx(UWorld* World, const FVector& Location, float Scale)
+	{
+		if (Scale <= 0.f)
+		{
+			return;
+		}
+		for (const TCHAR* Path : { TEXT("/Game/BrutalDoubleAxeSet/demo/FX/P_HitSparks.P_HitSparks"), TEXT("/Game/BrutalDoubleAxeSet/demo/FX/P_HitFlash_Red.P_HitFlash_Red") })
+		{
+			if (UParticleSystem* Fx = LoadObject<UParticleSystem>(nullptr, Path))
+			{
+				RemoveLater(World, UGameplayStatics::SpawnEmitterAtLocation(World, Fx, Location, FRotator::ZeroRotator, FVector(Scale), true));
+			}
+			else
+			{
+				UE_LOG(LogUltBlackout, Warning, TEXT("[UltBlackout] 타격 FX를 불러오지 못함: %s"), Path);
+			}
+		}
+	}
+
+	// 마지막 내려찍기의 바닥 충격파. 맞든 빗나가든 터진다
+	void SpawnShockWave(APawn* Pawn, float Scale)
+	{
+		if (Scale <= 0.f)
+		{
+			return;
+		}
+		UNiagaraSystem* Fx = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/BrutalDoubleAxeSet/demo/FX/NS_ShockWave.NS_ShockWave"));
+		if (!Fx)
+		{
+			UE_LOG(LogUltBlackout, Warning, TEXT("[UltBlackout] NS_ShockWave를 불러오지 못함"));
+			return;
+		}
+		const ACharacter* Char = Cast<ACharacter>(Pawn);
+		const float Half = Char ? Char->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.f;
+		RemoveLater(Pawn->GetWorld(), UNiagaraFunctionLibrary::SpawnSystemAtLocation(Pawn->GetWorld(), Fx,
+			Pawn->GetActorLocation() - FVector(0.f, 0.f, Half), FRotator::ZeroRotator, FVector(Scale)));
+	}
+
+	// 내려찍은 자리에서 돌 파편이 튄다
+	void SpawnDebris(APawn* Pawn, float Scale)
+	{
+		UParticleSystem* Fx = Scale > 0.f ? LoadObject<UParticleSystem>(nullptr,
+			TEXT("/Game/Realistic_Starter_VFX_Pack_Vol2/Particles/Destruction/P_Destruction_Concrete.P_Destruction_Concrete")) : nullptr;
+		if (!Fx)
+		{
+			return;
+		}
+		const ACharacter* Char = Cast<ACharacter>(Pawn);
+		const float Half = Char ? Char->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.f;
+		const FVector At = Pawn->GetActorLocation() + Pawn->GetActorForwardVector() * 110.f - FVector(0.f, 0.f, Half);
+		RemoveLater(Pawn->GetWorld(), UGameplayStatics::SpawnEmitterAtLocation(Pawn->GetWorld(), Fx, At, FRotator::ZeroRotator, FVector(Scale), true));
+	}
+
+	// 내려찍은 자리에서 돌덩이가 튀어 오른다. 돌 메시에는 충돌체가 없어서 보이지 않는 상자를 씌워 물리로 날린다
+	void SpawnRocks(APawn* Pawn, int32 Count, float Scale)
+	{
+		UStaticMesh* Mesh = Count > 0 && Scale > 0.f ? LoadObject<UStaticMesh>(nullptr, TEXT("/Game/NiagaraExamples/StaticMesh/S_Rock_shopk.S_Rock_shopk")) : nullptr;
+		if (!Mesh)
+		{
+			return;
+		}
+		const ACharacter* Char = Cast<ACharacter>(Pawn);
+		const float Half = Char ? Char->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.f;
+		const FVector Center = Pawn->GetActorLocation() + Pawn->GetActorForwardVector() * 120.f - FVector(0.f, 0.f, Half);
+		const FBoxSphereBounds Bounds = Mesh->GetBounds();
+
+		for (int32 i = 0; i < Count; ++i)
+		{
+			const FVector Out = FRotator(0.f, 360.f * i / Count + FMath::FRandRange(-20.f, 20.f), 0.f).Vector();
+			const float Size = Scale * FMath::FRandRange(0.6f, 1.6f);
+			const FVector Extent = (Bounds.BoxExtent * Size).ComponentMax(FVector(3.f));
+			const FVector At = Center + Out * FMath::FRandRange(30.f, 90.f) + FVector(0.f, 0.f, Extent.Z + 8.f);
+
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			AActor* Rock = Pawn->GetWorld()->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
+			if (!Rock)
+			{
+				continue;
+			}
+			UBoxComponent* Box = NewObject<UBoxComponent>(Rock);
+			Box->SetBoxExtent(Extent * 0.8f);
+			Box->SetWorldLocationAndRotation(At, FRotator(FMath::FRandRange(0.f, 360.f), FMath::FRandRange(0.f, 360.f), 0.f));
+			// 바닥과만 부딪친다. 플레이어와 카메라는 밀지 않는다
+			Box->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+			Box->SetCollisionObjectType(ECC_WorldDynamic);
+			Box->SetCollisionResponseToAllChannels(ECR_Ignore);
+			Box->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
+			Rock->SetRootComponent(Box);
+			Box->RegisterComponent();
+
+			UStaticMeshComponent* Visual = NewObject<UStaticMeshComponent>(Rock);
+			Visual->SetStaticMesh(Mesh);
+			Visual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Visual->SetupAttachment(Box);
+			Visual->SetRelativeScale3D(FVector(Size));
+			Visual->SetRelativeLocation(-Bounds.Origin * Size);
+			Visual->RegisterComponent();
+
+			Box->SetSimulatePhysics(true);
+			Box->SetAngularDamping(1.f);
+			Box->SetPhysicsLinearVelocity(Out * FMath::FRandRange(180.f, 520.f) + FVector(0.f, 0.f, FMath::FRandRange(350.f, 750.f)));
+			Box->SetPhysicsAngularVelocityInDegrees(FMath::VRand() * FMath::FRandRange(200.f, 700.f));
+			Rock->SetLifeSpan(FMath::FRandRange(1.6f, 2.4f));
+		}
+	}
+
+	// 내려찍는 순간 게임을 아주 잠깐 멈춘다
+	void HitStop(UWorld* World, float Seconds)
+	{
+		if (!World || Seconds <= 0.f)
+		{
+			return;
+		}
+		constexpr float Slow = 0.05f;
+		UGameplayStatics::SetGlobalTimeDilation(World, Slow);
+		// 타이머도 느려진 시간으로 흐르므로 대기 시간에 배율을 곱한다
+		FTimerHandle Handle;
+		World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(World, [World]() { UGameplayStatics::SetGlobalTimeDilation(World, 1.f); }), Seconds * Slow, false);
+	}
+
+	// 받은 팩의 FX를 번호로 골라 터뜨린다. 번호는 표에서 바꾼다
+	UNiagaraComponent* SpawnPackFx(UWorld* World, const TCHAR* Path, const FVector& At, const FRotator& Rot, float Scale)
+	{
+		UNiagaraSystem* Fx = Scale > 0.f ? LoadObject<UNiagaraSystem>(nullptr, Path) : nullptr;
+		if (!Fx)
+		{
+			UE_LOG(LogUltBlackout, Warning, TEXT("[UltBlackout] FX를 불러오지 못함: %s"), Path);
+			return nullptr;
+		}
+		UNiagaraComponent* Comp = UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, Fx, At, Rot, FVector(Scale));
+		RemoveLater(World, Comp);
+		return Comp;
+	}
+
+	FVector GroundPoint(APawn* Pawn, float Forward)
+	{
+		const ACharacter* Char = Cast<ACharacter>(Pawn);
+		const float Half = Char ? Char->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.f;
+		return Pawn->GetActorLocation() + Pawn->GetActorForwardVector() * Forward - FVector(0.f, 0.f, Half - 4.f);
+	}
+
+	// 내려찍기: Free Magic 팩의 바위가 솟는 계열
+	void SpawnSlamFx(APawn* Pawn, int32 Index, float Scale)
+	{
+		static const TCHAR* Paths[] = {
+			TEXT("/Game/Free_Magic/VFX_Niagara/NS_Free_Magic_Attack1.NS_Free_Magic_Attack1"),
+			TEXT("/Game/Free_Magic/VFX_Niagara/NS_Free_Magic_Area1.NS_Free_Magic_Area1"),
+			TEXT("/Game/Free_Magic/VFX_Niagara/NS_Free_Magic_Hit2.NS_Free_Magic_Hit2") };
+		if (Index >= 1 && Index <= static_cast<int32>(UE_ARRAY_COUNT(Paths)))
+		{
+			SpawnPackFx(Pawn->GetWorld(), Paths[Index - 1], GroundPoint(Pawn, 120.f), Pawn->GetActorRotation(), Scale);
+		}
+	}
+
+	// 휘두르기: Mixed VFX의 참격 (적중 불꽃이 빠진 OnlySlash)
+	void SpawnSwingFx(APawn* Pawn, int32 Index, float Scale, float Yaw, float Roll)
+	{
+		static const TCHAR* Names[] = { TEXT("VampireSlash"), TEXT("GalaxySlash"), TEXT("FireSlash"), TEXT("LightningSlash"), TEXT("HolySlash") };
+		if (Index >= 1 && Index <= static_cast<int32>(UE_ARRAY_COUNT(Names)))
+		{
+			const FString Name = FString::Printf(TEXT("NS_%s_OnlySlash"), Names[Index - 1]);
+			const FString Path = FString::Printf(TEXT("/Game/MixedVFX/Particles/Slashes/SeparateParts/Slashes/%s.%s"), *Name, *Name);
+			const FRotator Rot(0.f, Pawn->GetActorRotation().Yaw + Yaw, Roll);
+			SpawnPackFx(Pawn->GetWorld(), *Path, Pawn->GetActorLocation() + Pawn->GetActorForwardVector() * 60.f, Rot, Scale);
+		}
+	}
+
+	// 처음 덮치는 순간의 고리. 기획서 색(보라)으로 칠한다
+	void SpawnEntryFx(APawn* Pawn, int32 Index, float Scale)
+	{
+		static const TCHAR* Paths[] = {
+			TEXT("/Game/Free_Magic/VFX_Niagara/NS_Free_Magic_Area2.NS_Free_Magic_Area2"),
+			TEXT("/Game/Free_Magic/VFX_Niagara/NS_Free_Magic_Circle1.NS_Free_Magic_Circle1"),
+			TEXT("/Game/Free_Magic/VFX_Niagara/NS_Free_Magic_Buff.NS_Free_Magic_Buff") };
+		if (Index < 1 || Index > static_cast<int32>(UE_ARRAY_COUNT(Paths)))
+		{
+			return;
+		}
+		if (UNiagaraComponent* Comp = SpawnPackFx(Pawn->GetWorld(), Paths[Index - 1], GroundPoint(Pawn, 0.f), Pawn->GetActorRotation(), Scale))
+		{
+			const FLinearColor Purple(3.f, 0.3f, 8.f, 1.f);
+			for (const TCHAR* Param : { TEXT("User.Color_Mesh1"), TEXT("User.Color_Mesh2"), TEXT("User.Color_Sparks1"), TEXT("User.Color_Trace"), TEXT("User.Color_Wave") })
+			{
+				Comp->SetVariableLinearColor(Param, Purple);
+			}
+			Comp->SetVariableLinearColor(TEXT("User.Color_Smoke"), FLinearColor(0.08f, 0.f, 0.15f, 1.f));
+		}
+	}
+
+	// 내려찍은 자리에서 흙먼지가 옆으로 넓게 퍼진다: 가운데 한 덩이 + 둘레에 여러 덩이
+	void SpawnSmoke(APawn* Pawn, float Scale, int32 RingCount, float Radius)
+	{
+		UParticleSystem* Fx = Scale > 0.f ? LoadObject<UParticleSystem>(nullptr,
+			TEXT("/Game/Realistic_Starter_VFX_Pack_Vol2/Particles/Explosion/P_Explosion_Smoke.P_Explosion_Smoke")) : nullptr;
+		if (!Fx)
+		{
+			return;
+		}
+		const FVector Center = GroundPoint(Pawn, 110.f);
+		for (int32 i = 0; i <= RingCount; ++i)
+		{
+			const bool bCenter = i == 0;
+			const FVector Out = bCenter ? FVector::ZeroVector : FRotator(0.f, 360.f * i / RingCount + FMath::FRandRange(-15.f, 15.f), 0.f).Vector();
+			const float Size = Scale * (bCenter ? 1.2f : FMath::FRandRange(0.7f, 1.f));
+			UParticleSystemComponent* Comp = UGameplayStatics::SpawnEmitterAtLocation(Pawn->GetWorld(), Fx, Center + Out * Radius, FRotator::ZeroRotator, FVector(Size), true);
+			if (Comp)
+			{
+				// 계속 피어오르는 연기여도 0.4초 뒤에는 새로 내지 않고, 남은 연기는 자연스럽게 사라진다
+				FTimerHandle Handle;
+				Pawn->GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(Comp, [Comp]() { Comp->DeactivateSystem(); }), 0.4f, false);
+				RemoveLater(Pawn->GetWorld(), Comp, 5.f);
+			}
+		}
+	}
+
+	// 일반 공격 몽타주(MM_Talis_NormalAttack)의 트레일과 같은 에셋·손 위치. 암막 연타는 클립만 재생해서 따로 붙여야 한다
+	void StartWeaponTrails(FUltBlackoutMemory& Mem, APawn* Pawn)
+	{
+		const ACharacter* Char = Cast<ACharacter>(Pawn);
+		UNiagaraSystem* Fx = Mem.bUseTrail && Char ? LoadObject<UNiagaraSystem>(nullptr,
+			TEXT("/Game/Characters/Enemies/TalisRibbon/FX/NS_Trail_03_Boss.NS_Trail_03_Boss")) : nullptr;
+		if (!Fx)
+		{
+			return;
+		}
+		Mem.WeaponTrails[0] = UNiagaraFunctionLibrary::SpawnSystemAttached(Fx, Char->GetMesh(), TEXT("hand_l"),
+			FVector(-8.78f, 20.95f, -52.47f), FRotator(3.96f, 40.52f, 90.53f), EAttachLocation::KeepRelativeOffset, false);
+		Mem.WeaponTrails[1] = UNiagaraFunctionLibrary::SpawnSystemAttached(Fx, Char->GetMesh(), TEXT("hand_r"),
+			FVector(25.05f, -16.04f, 49.92f), FRotator(10.70f, 62.93f, 262.40f), EAttachLocation::KeepRelativeOffset, false);
+	}
+
+	// bNow: 순간이동하기 전에는 바로 지운다 (남겨 두면 긴 띠가 화면을 가로지른다)
+	void StopWeaponTrails(FUltBlackoutMemory& Mem, bool bNow)
+	{
+		for (TWeakObjectPtr<UNiagaraComponent>& Trail : Mem.WeaponTrails)
+		{
+			if (UNiagaraComponent* Comp = Trail.Get())
+			{
+				if (bNow)
+				{
+					Comp->DestroyComponent();
+				}
+				else
+				{
+					Comp->Deactivate();
+					RemoveLater(Comp->GetWorld(), Comp);
+				}
+			}
+			if (bNow)
+			{
+				Trail.Reset();
+			}
+		}
+	}
+
+	// 3타에 맞으면 기절: 조작을 막고, 크게 휘청이는 동작을 튼 뒤 몸을 비틀거리게 한다. 시간이 지나면 스스로 풀린다
+	void StunPlayer(ACharacter* Player, float Seconds, float SwayDeg)
+	{
+		APlayerController* PC = Player ? Cast<APlayerController>(Player->GetController()) : nullptr;
+		if (!PC || Seconds <= 0.f)
+		{
+			UE_LOG(LogUltBlackout, Log, TEXT("[UltBlackout] 기절 생략: 컨트롤러 %s, 기절 시간 %.1f"), PC ? TEXT("있음") : TEXT("없음"), Seconds);
+			return;
+		}
+		USkeletalMeshComponent* Mesh = Player->GetMesh();
+		UAnimInstance* Anim = Mesh ? Mesh->GetAnimInstance() : nullptr;
+		if (!Anim || !Mesh->GetSkeletalMeshAsset())
+		{
+			UE_LOG(LogUltBlackout, Warning, TEXT("[UltBlackout] 기절: 플레이어 메시나 애니메이션을 찾지 못함"));
+			return;
+		}
+		Player->DisableInput(PC);
+		if (UCharacterMovementComponent* Move = Player->GetCharacterMovement())
+		{
+			Move->StopMovementImmediately();
+		}
+		// 어지러워 비틀거리는 동작(Mixamo Dizzy Idle)을 우선 쓰고, 없으면 도끼 팩의 휘청이는 동작으로 대신한다
+		UAnimSequence* Seq = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Dizzy/Anim_Dizzy.Anim_Dizzy"));
+		const bool bDizzy = Seq != nullptr;
+		if (!bDizzy)
+		{
+			Seq = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/BrutalDoubleAxeSet/Animation/UE5/hit_heavy_front.hit_heavy_front"));
+		}
+		if (Seq)
+		{
+			// 스켈레톤 파일이 다른 동작은 실행 중에만 호환으로 등록한다 (에셋은 저장하지 않는다)
+			if (USkeleton* Skeleton = Mesh->GetSkeletalMeshAsset()->GetSkeleton())
+			{
+				if (Skeleton != Seq->GetSkeleton())
+				{
+					Skeleton->AddCompatibleSkeleton(Seq->GetSkeleton());
+				}
+			}
+			Anim->Montage_Stop(0.05f);
+			const float Rate = bDizzy ? 1.f : FMath::Clamp(Seq->GetPlayLength() / Seconds, 0.4f, 1.f);
+			const int32 Loops = bDizzy ? FMath::Max(1, FMath::CeilToInt32(Seconds / FMath::Max(Seq->GetPlayLength(), 0.1f))) : 1;
+			if (!Anim->PlaySlotAnimationAsDynamicMontage(Seq, TEXT("DefaultSlot"), 0.12f, 0.25f, Rate, Loops))
+			{
+				UE_LOG(LogUltBlackout, Warning, TEXT("[UltBlackout] 기절 동작을 재생하지 못함"));
+			}
+			UE_LOG(LogUltBlackout, Log, TEXT("[UltBlackout] 기절 동작: %s"), *Seq->GetName());
+		}
+		UE_LOG(LogUltBlackout, Log, TEXT("[UltBlackout] 플레이어 기절 %.1f초"), Seconds);
+
+		UWorld* World = Player->GetWorld();
+		const FRotator BaseRot = Mesh->GetRelativeRotation();
+		const double Start = World->GetTimeSeconds();
+		const TWeakObjectPtr<APlayerController> WeakPC(PC);
+		const TSharedRef<FTimerHandle> Handle = MakeShared<FTimerHandle>();
+		World->GetTimerManager().SetTimer(*Handle, FTimerDelegate::CreateWeakLambda(Player, [Player, Mesh, World, WeakPC, Handle, BaseRot, Start, Seconds, SwayDeg]()
+		{
+			const float T = static_cast<float>(World->GetTimeSeconds() - Start);
+			if (T >= Seconds)
+			{
+				Mesh->SetRelativeRotation(BaseRot);
+				if (UAnimInstance* Playing = Mesh->GetAnimInstance())
+				{
+					Playing->StopSlotAnimation(0.25f, TEXT("DefaultSlot"));
+				}
+				if (APlayerController* Controller = WeakPC.Get())
+				{
+					Player->EnableInput(Controller);
+				}
+				World->GetTimerManager().ClearTimer(*Handle);
+				return;
+			}
+			// 메시 원점이 발이라 발을 기준으로 좌우·앞뒤로 흔들린다. 처음과 끝은 부드럽게
+			const float W = SwayDeg * FMath::Clamp(T / 0.25f, 0.f, 1.f) * FMath::Clamp((Seconds - T) / 0.3f, 0.f, 1.f);
+			const FRotator Sway(FMath::Cos(T * 2.f * PI * 1.1f) * W * 0.6f, 0.f, FMath::Sin(T * 2.f * PI * 1.1f) * W);
+			Mesh->SetRelativeRotation(Sway.Quaternion() * BaseRot.Quaternion());
+		}), 0.016f, true);
+	}
 
 	void PlayShake(APawn* Pawn, float Scale)
 	{
@@ -144,7 +601,10 @@ namespace
 		Mem.GapLeft = 0.f;
 		Mem.bHitDone = false;
 		Mem.bDashShaken = false;
-		const FStrike& S = GStrikes[Index];
+		StopWeaponTrails(Mem, true);
+		Mem.bTrailStarted = false;
+		Mem.bTrailStopped = false;
+		const FStrike S = GetStrike(Mem, Index);
 		UWorld* World = Pawn->GetWorld();
 		const APawn* Player = UGameplayStatics::GetPlayerPawn(Pawn, 0);
 		if (!Player)
@@ -156,7 +616,25 @@ namespace
 		const FVector Dir = FRotator(0.f, CamYaw + (Mem.bSecondUse ? S.AngleSecond : S.Angle), 0.f).Vector();
 		const FVector Center = Player->GetActorLocation();
 
-		FVector From = Center + Dir * Mem.StartDist;
+		const bool bBehind = Mem.bSecondUse && Index == 0;
+		if (ACharacter* Boss = Cast<ACharacter>(Pawn))
+		{
+			if (bBehind && !Mem.bCameraIgnored)
+			{
+				Mem.PrevCapsuleCamera = Boss->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Camera);
+				Mem.PrevMeshCamera = Boss->GetMesh()->GetCollisionResponseToChannel(ECC_Camera);
+				Boss->GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+				Boss->GetMesh()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+				Mem.bCameraIgnored = true;
+			}
+			else if (!bBehind && Mem.bCameraIgnored)
+			{
+				Boss->GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Camera, Mem.PrevCapsuleCamera);
+				Boss->GetMesh()->SetCollisionResponseToChannel(ECC_Camera, Mem.PrevMeshCamera);
+				Mem.bCameraIgnored = false;
+			}
+		}
+		FVector From = Center + Dir * (bBehind ? Mem.BackDist : Mem.StartDist);
 		FHitResult Wall;
 		FCollisionQueryParams Params;
 		Params.AddIgnoredActor(Pawn);
@@ -166,7 +644,7 @@ namespace
 			From = Wall.Location - Dir * 90.f; // 벽 너머에는 세우지 않는다
 		}
 		From.Z = Mem.FloorZ;
-		FVector To = Center + Dir * Mem.StopDist;
+		FVector To = Center + Dir * (bBehind ? FMath::Min(Mem.StopDist, Mem.BackDist) : Mem.StopDist);
 		To.Z = Mem.FloorZ;
 		Mem.PlayerAtStart = Center;
 		Mem.DashFrom = From;
@@ -186,7 +664,7 @@ namespace
 				UE_LOG(LogUltBlackout, Warning, TEXT("[UltBlackout] %d타 클립을 재생하지 못함"), Index + 1);
 			}
 		}
-		UE_LOG(LogUltBlackout, Log, TEXT("[UltBlackout] %d타 시작, 거리 %.0f"), Index + 1, FVector::Dist2D(From, Center));
+		UE_LOG(LogUltBlackout, Log, TEXT("[UltBlackout] %d타 시작, 거리 %.0f%s"), Index + 1, FVector::Dist2D(From, Center), bBehind ? TEXT(" (바로 뒤)") : TEXT(""));
 	}
 
 	// 보스 BP에 같은 이름의 커스텀 이벤트(입력 없음)가 있으면 부른다. 숨어 있는 동안의 걷기는 BP에서 만든다
@@ -378,6 +856,7 @@ EBTNodeResult::Type UBTTask_TalisUltBlackout::ExecuteTask(UBehaviorTreeComponent
 	Mem->NextFlicker = Table(TEXT("ULT_FIRST_FLASH"), FMath::FRandRange(FlickerInterval.X, FlickerInterval.Y)); // 첫 번쩍임은 따로 정한다
 	Mem->bApplied = true;
 	Mem->StartDist = Table(TEXT("ULT_START_DIST"), Mem->StartDist);
+	Mem->BackDist = FMath::Max(Table(TEXT("ULT_BACK_DIST"), Mem->BackDist), 100.f);
 	Mem->StopDist = Table(TEXT("ULT_STOP_DIST"), Mem->StopDist);
 	Mem->HitRange = Table(TEXT("ULT_HIT_RANGE"), Mem->HitRange);
 	Mem->HitDamage = Table(TEXT("ULT_HIT_DAMAGE"), Mem->HitDamage);
@@ -386,6 +865,32 @@ EBTNodeResult::Type UBTTask_TalisUltBlackout::ExecuteTask(UBehaviorTreeComponent
 	Mem->ComboLight = Table(TEXT("ULT_COMBO_LIGHT"), Mem->ComboLight);
 	Mem->GapSeconds = FMath::Max(Table(TEXT("ULT_GAP_SECONDS"), Mem->GapSeconds), 0.05f);
 	Mem->FloorZ = Pawn->GetActorLocation().Z;
+	Mem->LeapTilt = Table(TEXT("ULT_LEAP_TILT"), Mem->LeapTilt);
+	Mem->LeapHeight = Table(TEXT("ULT_LEAP_HEIGHT"), Mem->LeapHeight);
+	Mem->HitFxScale = Table(TEXT("ULT_HITFX_SCALE"), Mem->HitFxScale);
+	Mem->ShockScale = Table(TEXT("ULT_SHOCK_SCALE"), Mem->ShockScale);
+	Mem->DebrisScale = Table(TEXT("ULT_DEBRIS_SCALE"), Mem->DebrisScale);
+	Mem->DashSeconds = FMath::Clamp(Table(TEXT("ULT_DASH_SECONDS"), Mem->DashSeconds), 0.08f, 0.55f);
+	Mem->FinishMotion = FMath::RoundToInt(Table(TEXT("ULT_FINISH_MOTION"), 1.f));
+	Mem->RockCount = FMath::Clamp(FMath::RoundToInt(Table(TEXT("ULT_ROCK_COUNT"), 14.f)), 0, 60);
+	Mem->RockScale = Table(TEXT("ULT_ROCK_SCALE"), Mem->RockScale);
+	Mem->HitStop = FMath::Clamp(Table(TEXT("ULT_HITSTOP"), Mem->HitStop), 0.f, 0.3f);
+	Mem->SlamFx = FMath::RoundToInt(Table(TEXT("ULT_SLAM_FX"), 1.f));
+	Mem->SlamScale = Table(TEXT("ULT_SLAM_SCALE"), Mem->SlamScale);
+	Mem->SwingFx = FMath::RoundToInt(Table(TEXT("ULT_SWING_FX"), 1.f));
+	Mem->SwingScale = Table(TEXT("ULT_SWING_SCALE"), Mem->SwingScale);
+	Mem->SwingYaw = Table(TEXT("ULT_SWING_YAW"), Mem->SwingYaw);
+	Mem->SwingRoll = Table(TEXT("ULT_SWING_ROLL"), Mem->SwingRoll);
+	Mem->EntryFx = FMath::RoundToInt(Table(TEXT("ULT_ENTRY_FX"), 1.f));
+	Mem->EntryScale = Table(TEXT("ULT_ENTRY_SCALE"), Mem->EntryScale);
+	Mem->bUseTrail = FMath::RoundToInt(Table(TEXT("ULT_TRAIL"), 1.f));
+	Mem->SoundVolume = Table(TEXT("ULT_SOUND_VOLUME"), Mem->SoundVolume);
+	Mem->StunSeconds = FMath::Clamp(Table(TEXT("ULT_STUN_SECONDS"), Mem->StunSeconds), 0.f, 5.f);
+	Mem->StunSway = Table(TEXT("ULT_STUN_SWAY"), Mem->StunSway);
+	Mem->RainHeight = Table(TEXT("ULT_RAIN_HEIGHT"), Mem->RainHeight);
+	Mem->SmokeScale = Table(TEXT("ULT_SMOKE_SCALE"), Mem->SmokeScale);
+	Mem->DustRing = FMath::Clamp(FMath::RoundToInt(Table(TEXT("ULT_DUST_RING"), 7.f)), 0, 16);
+	Mem->DustRadius = Table(TEXT("ULT_DUST_RADIUS"), Mem->DustRadius);
 	if (const UBlackboardComponent* BB = OwnerComp.GetBlackboardComponent())
 	{
 		Mem->bSecondUse = BB->GetValueAsInt(TEXT("UltCount")) >= 1;
@@ -519,6 +1024,29 @@ EBTNodeResult::Type UBTTask_TalisUltBlackout::ExecuteTask(UBehaviorTreeComponent
 		}
 	}
 
+	// 암막난격 동안에만 비가 내린다. 비 효과가 없는 PC에서는 조용히 건너뛴다
+	if (Table(TEXT("ULT_RAIN"), 1.f) >= 0.5f)
+	{
+		const APawn* RainTarget = UGameplayStatics::GetPlayerPawn(Pawn, 0);
+		if (UNiagaraSystem* RainFx = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/WeatherSystem/Rain/Particles/RainNiagaraSystem.RainNiagaraSystem")))
+		{
+			const FVector At = (RainTarget ? RainTarget->GetActorLocation() : Pawn->GetActorLocation()) + FVector(0.f, 0.f, Mem->RainHeight);
+			Mem->Rain = UNiagaraFunctionLibrary::SpawnSystemAtLocation(Pawn->GetWorld(), RainFx, At, FRotator::ZeroRotator,
+				FVector(FMath::Max(Table(TEXT("ULT_RAIN_SCALE"), 1.f), 0.1f)));
+		}
+		else
+		{
+			UE_LOG(LogUltBlackout, Warning, TEXT("[UltBlackout] 비 효과를 불러오지 못함"));
+		}
+		const float RainVolume = Table(TEXT("ULT_RAIN_VOLUME"), 0.6f);
+		USoundBase* Storm = RainVolume > 0.f ? LoadObject<USoundBase>(nullptr, TEXT("/Game/Audio/AMB/AMB_StormRain.AMB_StormRain")) : nullptr;
+		if (Storm)
+		{
+			Mem->RainSound = UGameplayStatics::SpawnSound2D(Pawn, Storm, RainVolume);
+		}
+	}
+
+	Pawn->Tags.AddUnique(TEXT("UltBlackout")); // 락온이 이 태그를 보고 스킬 동안 멈춘다
 	CallBossEvent(Pawn, TEXT("UltHideStart"));
 
 	const FString Msg = FString::Printf(TEXT("[UltBlackout] 암막 시작 (%.1f초 예정, 조명 %d개)"), HideSeconds, GSavedLights.Num());
@@ -538,6 +1066,14 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 	const AAIController* AI = OwnerComp.GetAIOwner();
 	APawn* Pawn = AI ? AI->GetPawn() : nullptr;
 	UWorld* World = Pawn ? Pawn->GetWorld() : nullptr;
+
+	if (UNiagaraComponent* Rain = Mem->Rain.Get()) // 비는 플레이어 머리 위를 따라다닌다
+	{
+		if (const APawn* Player = UGameplayStatics::GetPlayerPawn(Rain, 0))
+		{
+			Rain->SetWorldLocation(Player->GetActorLocation() + FVector(0.f, 0.f, Mem->RainHeight));
+		}
+	}
 
 	// 빛 깜빡임: 일정 간격으로 맵 조명이 순간 되살아났다 다시 어두워지고, 보스 근처에 번개가 떨어진다.
 	// 끝나기 0.5초 전부터는 깜빡이지 않는다 (마지막 번쩍임을 살리기 위해)
@@ -568,6 +1104,12 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 			Mem->bRevealStarted = true;
 			ACharacter* Char = Cast<ACharacter>(Pawn);
 			Mem->Anim = Char && Char->GetMesh() ? Char->GetMesh()->GetAnimInstance() : nullptr;
+			if (Char && Char->GetMesh())
+			{
+				Mem->Mesh = Char->GetMesh();
+				Mem->MeshBaseLoc = Char->GetMesh()->GetRelativeLocation();
+				Mem->MeshBaseRot = Char->GetMesh()->GetRelativeRotation().Quaternion();
+			}
 			if (UAnimInstance* Anim = Mem->Anim.Get())
 			{
 				// 이동은 코드가 한다. 동작에 들어 있는 전진은 버린다
@@ -631,24 +1173,49 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 			return;
 		}
 
-		const FStrike& S = GStrikes[Mem->Strike];
+		const FStrike S = GetStrike(*Mem, Mem->Strike);
 		Mem->StrikeTime += DeltaSeconds;
 		const float T = Mem->StrikeTime;
 		const bool bLast = Mem->Strike >= GStrikeCount - 1;
 		APawn* Player = UGameplayStatics::GetPlayerPawn(Pawn, 0);
 
+		// 도끼 트레일: 휘두르는 구간에만
+		if (!Mem->bTrailStarted && T >= S.HitAt - 0.25f)
+		{
+			Mem->bTrailStarted = true;
+			StartWeaponTrails(*Mem, Pawn);
+			URivenSoundSubsystem::Play(Pawn, Mem->Strike == 0 ? TEXT("AxeSwing") : TEXT("HeavySwing"), Mem->SoundVolume);
+		}
+		else if (Mem->bTrailStarted && !Mem->bTrailStopped && T >= S.HitAt + 0.3f)
+		{
+			Mem->bTrailStopped = true;
+			StopWeaponTrails(*Mem, false);
+		}
+
 		// 돌진: 처음에는 느리고 끝에서 확 빨라진다
 		if (T >= S.DashStart && T <= S.DashEnd + DeltaSeconds)
 		{
+			// 목표는 달려들기 시작하는 순간의 플레이어 위치. 그 뒤로는 따라가지 않는다
+			if (!Mem->bDashShaken && Player)
+			{
+				const FVector Dir = (Mem->DashFrom - Player->GetActorLocation()).GetSafeNormal2D();
+				Mem->DashTo = Player->GetActorLocation() + Dir * Mem->StopDist;
+				Mem->DashTo.Z = Mem->FloorZ;
+				Mem->PlayerAtStart = Player->GetActorLocation();
+			}
 			const float A = FMath::Clamp((T - S.DashStart) / (S.DashEnd - S.DashStart), 0.f, 1.f);
 			Pawn->SetActorLocation(FMath::Lerp(Mem->DashFrom, Mem->DashTo, FMath::Pow(A, 1.7f)), false, nullptr, ETeleportType::TeleportPhysics);
 			Pawn->SetActorRotation(FRotator(0.f, (Mem->DashTo - Mem->DashFrom).Rotation().Yaw, 0.f));
 			if (!Mem->bDashShaken)
 			{
 				Mem->bDashShaken = true;
+				URivenSoundSubsystem::Play(Pawn, TEXT("BossCharge"), Mem->SoundVolume); // 달려들기 시작
 				PlayShake(Pawn, Mem->ShakeScale * 0.4f);
 			}
 		}
+
+		// 도약하는 동안만 눕힌다: 0.1초에 눕고, 도착하면 0.18초에 일어선다
+		SetLean(*Mem, S.Lean * FMath::Min(FMath::Clamp((T - S.DashStart) / 0.1f, 0.f, 1.f), 1.f - FMath::Clamp((T - S.DashEnd) / 0.18f, 0.f, 1.f)));
 
 		if (!Mem->bHitDone && T >= S.HitAt)
 		{
@@ -657,6 +1224,29 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 			const float Dist = Player ? FVector::Dist2D(Player->GetActorLocation(), Pawn->GetActorLocation()) : -1.f;
 			const bool bHit = Player && Dist <= Mem->HitRange && DamagePlayer(Cast<ACharacter>(Player), Mem->HitDamage);
 			UE_LOG(LogUltBlackout, Log, TEXT("[UltBlackout] %d타 %s (거리 %.0f)"), Mem->Strike + 1, bHit ? TEXT("맞음") : TEXT("빗나감"), Dist);
+			if (bHit && bLast) // 기절은 마지막 타에만
+			{
+				StunPlayer(Cast<ACharacter>(Player), Mem->StunSeconds, Mem->StunSway);
+			}
+			if (bHit)
+			{
+				SpawnHitFx(World, Player->GetActorLocation(), Mem->HitFxScale);
+			}
+			SpawnSwingFx(Pawn, Mem->SwingFx, Mem->SwingScale, Mem->SwingYaw, Mem->SwingRoll);
+			if (Mem->Strike == 0)
+			{
+				SpawnEntryFx(Pawn, Mem->EntryFx, Mem->EntryScale);
+			}
+			if (Mem->Strike >= 1) // 2타·3타는 내려찍기: 맞든 빗나가든 바닥이 터진다
+			{
+				URivenSoundSubsystem::Play(Pawn, TEXT("AxeSlam"), Mem->SoundVolume); // 내려찍기
+				SpawnSlamFx(Pawn, Mem->SlamFx, Mem->SlamScale);
+				SpawnSmoke(Pawn, Mem->SmokeScale, Mem->DustRing, Mem->DustRadius);
+				SpawnShockWave(Pawn, Mem->ShockScale);
+				SpawnDebris(Pawn, Mem->DebrisScale);
+				SpawnRocks(Pawn, bLast ? Mem->RockCount * 3 / 2 : Mem->RockCount, Mem->RockScale);
+				HitStop(World, Mem->HitStop);
+			}
 			if (!bHit && Player)
 			{
 				UE_LOG(LogUltBlackout, Log, TEXT("[UltBlackout]   플레이어가 움직인 거리 %.0f, 보스가 목표에서 벗어난 거리 %.0f"),
@@ -788,6 +1378,25 @@ void UBTTask_TalisUltBlackout::Restore(UBehaviorTreeComponent& OwnerComp, uint8*
 	}
 	Mem->bApplied = false;
 
+	if (const AAIController* Ai = OwnerComp.GetAIOwner())
+	{
+		if (APawn* Boss = Ai->GetPawn())
+		{
+			Boss->Tags.Remove(TEXT("UltBlackout"));
+		}
+	}
+	StopWeaponTrails(*Mem, true);
+	if (UNiagaraComponent* Rain = Mem->Rain.Get()) // 새 빗줄기만 멈추고, 떨어지던 것은 마저 떨어진 뒤 지운다
+	{
+		Rain->Deactivate();
+		RemoveLater(Rain->GetWorld(), Rain, 2.f);
+		Mem->Rain.Reset();
+	}
+	if (UAudioComponent* Storm = Mem->RainSound.Get())
+	{
+		Storm->FadeOut(1.5f, 0.f);
+		Mem->RainSound.Reset();
+	}
 	if (UDashAfterimageComponent* Ghost = Mem->Afterimage.Get())
 	{
 		Ghost->SetComponentTickEnabled(true);
@@ -813,6 +1422,7 @@ void UBTTask_TalisUltBlackout::Restore(UBehaviorTreeComponent& OwnerComp, uint8*
 			Anim->Montage_Stop(0.2f);
 		}
 	}
+	SetLean(*Mem, 0.f);
 	if (UCameraComponent* Cam = Mem->Camera.Get())
 	{
 		Cam->SetFieldOfView(Mem->BaseFov);
