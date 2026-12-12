@@ -25,6 +25,7 @@
 #include "TimerManager.h"
 #include "Components/AudioComponent.h"
 #include "Sound/SoundBase.h"
+#include "Sound/SoundWave.h"
 #include "Animation/Skeleton.h"
 #include "Engine/SkeletalMesh.h"
 #include "RivenSoundSubsystem.h"
@@ -41,6 +42,16 @@
 #include "NiagaraSystem.h"
 #include "Particles/ParticleSystem.h"
 #include "Particles/ParticleSystemComponent.h"
+#include "HAL/IConsoleManager.h"
+
+// 화면 글씨는 콘솔의 rl.ScreenDebug 1 일 때만 보인다 (기본 꺼짐, 출력 로그에는 남음)
+namespace RivenMusic { void SetHold(bool bNewHold); void SetBoost(float NewBoost); } // RivenSoundSubsystem.cpp
+
+static bool IsUltScreenDebugOn()
+{
+	const IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("rl.ScreenDebug"));
+	return V && V->GetBool();
+}
 
 DEFINE_LOG_CATEGORY_STATIC(LogUltBlackout, Log, All);
 
@@ -86,6 +97,11 @@ namespace
 		float RainHeight = 500.f; // 플레이어 위 몇 cm에서 비를 뿌리는지
 		TWeakObjectPtr<UNiagaraComponent> Rain;
 		TWeakObjectPtr<UAudioComponent> RainSound;
+		TWeakObjectPtr<UAudioComponent> DroneSound; // 스킬 내내 깔리는 긴장음
+		float ThunderVolume = 1.f; // 번쩍일 때 천둥
+		float DebrisSound = 1.f;   // 내려찍을 때 돌 파편 소리
+		float GrowlVolume = 1.f;   // 첫 달려들기 때 으르렁
+		TWeakObjectPtr<UAudioComponent> MoodSound; // 폭풍우 위에 겹치는 무드 비
 		float SoundVolume = 1.f;  // 연타 효과음 크기 (0=끔)
 		float SmokeScale = 1.5f;  // 내려찍을 때 피어오르는 흙먼지
 		int32 DustRing = 7;       // 둘레에 퍼지는 먼지 덩이 수
@@ -885,6 +901,9 @@ EBTNodeResult::Type UBTTask_TalisUltBlackout::ExecuteTask(UBehaviorTreeComponent
 	Mem->EntryScale = Table(TEXT("ULT_ENTRY_SCALE"), Mem->EntryScale);
 	Mem->bUseTrail = FMath::RoundToInt(Table(TEXT("ULT_TRAIL"), 1.f));
 	Mem->SoundVolume = Table(TEXT("ULT_SOUND_VOLUME"), Mem->SoundVolume);
+	Mem->ThunderVolume = Table(TEXT("ULT_THUNDER_VOLUME"), Mem->ThunderVolume);
+	Mem->DebrisSound = Table(TEXT("ULT_DEBRIS_SOUND"), Mem->DebrisSound);
+	Mem->GrowlVolume = Table(TEXT("ULT_GROWL_VOLUME"), Mem->GrowlVolume);
 	Mem->StunSeconds = FMath::Clamp(Table(TEXT("ULT_STUN_SECONDS"), Mem->StunSeconds), 0.f, 5.f);
 	Mem->StunSway = Table(TEXT("ULT_STUN_SWAY"), Mem->StunSway);
 	Mem->RainHeight = Table(TEXT("ULT_RAIN_HEIGHT"), Mem->RainHeight);
@@ -1042,16 +1061,45 @@ EBTNodeResult::Type UBTTask_TalisUltBlackout::ExecuteTask(UBehaviorTreeComponent
 		USoundBase* Storm = RainVolume > 0.f ? LoadObject<USoundBase>(nullptr, TEXT("/Game/Audio/AMB/AMB_StormRain.AMB_StormRain")) : nullptr;
 		if (Storm)
 		{
-			Mem->RainSound = UGameplayStatics::SpawnSound2D(Pawn, Storm, RainVolume);
+			Mem->RainSound = UGameplayStatics::CreateSound2D(Pawn, Storm, RainVolume);
+			if (UAudioComponent* Comp = Mem->RainSound.Get()) // 갑자기 켜지지 않고 서서히 스며든다
+			{
+				Comp->FadeIn(Table(TEXT("ULT_SOUND_FADE"), 2.f), 1.f, 0.f, EAudioFaderCurve::SCurve);
+			}
 		}
 	}
 
+	const float MoodVolume = Table(TEXT("ULT_MOOD_VOLUME"), 0.5f);
+	if (USoundBase* Mood = MoodVolume > 0.f ? LoadObject<USoundBase>(nullptr, TEXT("/Game/Audio/AMB/AMB_UltRain.AMB_UltRain"), nullptr, LOAD_NoWarn) : nullptr)
+	{
+		Mem->MoodSound = UGameplayStatics::CreateSound2D(Pawn, Mood, MoodVolume);
+		if (UAudioComponent* Comp = Mem->MoodSound.Get())
+		{
+			Comp->FadeIn(Table(TEXT("ULT_SOUND_FADE"), 2.f), 1.f, 0.f, EAudioFaderCurve::SCurve);
+		}
+	}
+
+	const float DroneVolume = Table(TEXT("ULT_DRONE_VOLUME"), 0.5f);
+	if (USoundBase* Drone = DroneVolume > 0.f ? LoadObject<USoundBase>(nullptr, TEXT("/Game/Audio/AMB/AMB_DroneCreepy.AMB_DroneCreepy")) : nullptr)
+	{
+		if (USoundWave* Wave = Cast<USoundWave>(Drone)) // 5초짜리라 반복해서 스킬 끝까지 깐다
+		{
+			Wave->bLooping = true;
+		}
+		Mem->DroneSound = UGameplayStatics::CreateSound2D(Pawn, Drone, DroneVolume);
+		if (UAudioComponent* Comp = Mem->DroneSound.Get())
+		{
+			Comp->FadeIn(FMath::Min(Table(TEXT("ULT_SOUND_FADE"), 2.f), 0.6f), 1.f, 0.f, EAudioFaderCurve::SCurve);
+		}
+	}
+
+	RivenMusic::SetHold(true); // 암전되면 배경 음악을 빼고, 첫 달려들기에 다시 넣는다
 	Pawn->Tags.AddUnique(TEXT("UltBlackout")); // 락온이 이 태그를 보고 스킬 동안 멈춘다
 	CallBossEvent(Pawn, TEXT("UltHideStart"));
 
 	const FString Msg = FString::Printf(TEXT("[UltBlackout] 암막 시작 (%.1f초 예정, 조명 %d개)"), HideSeconds, GSavedLights.Num());
 	UE_LOG(LogUltBlackout, Log, TEXT("%s t=%.2f"), *Msg, Mem->StartTime);
-	if (bShowDebugMessage && GEngine)
+	if (bShowDebugMessage && IsUltScreenDebugOn() && GEngine)
 	{
 		GEngine->AddOnScreenDebugMessage(-1, 5.f, FColor::Orange, Msg);
 	}
@@ -1210,6 +1258,19 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 			{
 				Mem->bDashShaken = true;
 				URivenSoundSubsystem::Play(Pawn, TEXT("BossCharge"), Mem->SoundVolume); // 달려들기 시작
+				if (Mem->Strike == 0) // 첫 달려들기: 음악이 크게 돌아오고 긴장음은 뒤로 물러난다
+				{
+					RivenMusic::SetBoost(FMath::Clamp(UTableValueLibrary::GetTuning(TEXT("ULT_MUSIC_BOOST"), 3.f), 0.f, 8.f));
+					RivenMusic::SetHold(false);
+					if (UAudioComponent* Drone = Mem->DroneSound.Get())
+					{
+						Drone->AdjustVolume(0.5f, 0.35f);
+					}
+				}
+				if (Mem->Strike == 0 && Mem->GrowlVolume > 0.f) // 어둠에서 처음 튀어나올 때 으르렁
+				{
+					URivenSoundSubsystem::Play(Pawn, TEXT("BossGrowl"), Mem->SoundVolume * Mem->GrowlVolume);
+				}
 				PlayShake(Pawn, Mem->ShakeScale * 0.4f);
 			}
 		}
@@ -1240,6 +1301,10 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 			if (Mem->Strike >= 1) // 2타·3타는 내려찍기: 맞든 빗나가든 바닥이 터진다
 			{
 				URivenSoundSubsystem::Play(Pawn, TEXT("AxeSlam"), Mem->SoundVolume); // 내려찍기
+				if (Mem->DebrisSound > 0.f) // 폭발음 위에 돌 파편 소리를 살짝 늦게 겹친다. 마지막 타가 가장 크다
+				{
+					URivenSoundSubsystem::Play(Pawn, TEXT("RockDebris"), Mem->SoundVolume * Mem->DebrisSound * (Mem->Strike == GStrikeCount - 1 ? 1.f : 0.7f), 0.08f);
+				}
 				SpawnSlamFx(Pawn, Mem->SlamFx, Mem->SlamScale);
 				SpawnSmoke(Pawn, Mem->SmokeScale, Mem->DustRing, Mem->DustRadius);
 				SpawnShockWave(Pawn, Mem->ShockScale);
@@ -1303,6 +1368,10 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 	{
 		Mem->NextFlicker = Mem->Elapsed + FMath::FRandRange(FlickerInterval.X, FlickerInterval.Y);
 		Mem->FlickerRemain = FlashSeconds;
+		if (Mem->ThunderVolume > 0.f) // 번개가 치고 아주 살짝 뒤에 천둥
+		{
+			URivenSoundSubsystem::Play(Pawn, TEXT("Thunder"), Mem->SoundVolume * Mem->ThunderVolume, 0.08f);
+		}
 
 		// 껌뻑일 때마다 보스 위치에서 한 번 터지는 FX
 		if (!FlickerBurstFx.IsNull())
@@ -1385,12 +1454,24 @@ void UBTTask_TalisUltBlackout::Restore(UBehaviorTreeComponent& OwnerComp, uint8*
 			Boss->Tags.Remove(TEXT("UltBlackout"));
 		}
 	}
+	RivenMusic::SetBoost(1.f);
+	RivenMusic::SetHold(false); // 중간에 끊겨도 음악은 돌아온다
 	StopWeaponTrails(*Mem, true);
 	if (UNiagaraComponent* Rain = Mem->Rain.Get()) // 새 빗줄기만 멈추고, 떨어지던 것은 마저 떨어진 뒤 지운다
 	{
 		Rain->Deactivate();
 		RemoveLater(Rain->GetWorld(), Rain, 2.f);
 		Mem->Rain.Reset();
+	}
+	if (UAudioComponent* Drone = Mem->DroneSound.Get())
+	{
+		Drone->FadeOut(1.2f, 0.f);
+		Mem->DroneSound.Reset();
+	}
+	if (UAudioComponent* Mood = Mem->MoodSound.Get())
+	{
+		Mood->FadeOut(1.5f, 0.f);
+		Mem->MoodSound.Reset();
 	}
 	if (UAudioComponent* Storm = Mem->RainSound.Get())
 	{
@@ -1479,7 +1560,7 @@ void UBTTask_TalisUltBlackout::Restore(UBehaviorTreeComponent& OwnerComp, uint8*
 		const double Real = World->GetTimeSeconds() - Mem->StartTime;
 		const FString Msg = FString::Printf(TEXT("[UltBlackout] 암막 끝 (%s) 실제 %.2f초 / 예정 %.1f초"), Why, Real, HideSeconds);
 		UE_LOG(LogUltBlackout, Log, TEXT("%s"), *Msg);
-		if (bShowDebugMessage && GEngine)
+		if (bShowDebugMessage && IsUltScreenDebugOn() && GEngine)
 		{
 			GEngine->AddOnScreenDebugMessage(-1, 6.f, FColor::Orange, Msg);
 		}

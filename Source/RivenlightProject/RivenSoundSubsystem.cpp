@@ -30,9 +30,24 @@ namespace RivenSound
 
 using namespace RivenSound;
 
+// 암막난격처럼 음악을 잠깐 빼야 할 때 쓰는 스위치 (헤더를 바꾸지 않으려고 파일 안에 둔다)
+namespace RivenMusic
+{
+	static bool bHold = false;
+	static float Gate = 1.f;
+	static float Boost = 1.f;   // 암막난격에서 음악이 돌아올 때 키우는 배율
+	static bool bWasHold = false;
+	void SetHold(bool bNewHold) { bHold = bNewHold; }
+	void SetBoost(float NewBoost) { Boost = NewBoost; }
+}
+
 void URivenSoundSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+	RivenMusic::bHold = false; // 이전 플레이에서 빠진 채로 남지 않게
+	RivenMusic::Gate = 1.f;
+	RivenMusic::Boost = 1.f;
+	RivenMusic::bWasHold = false;
 
 	// 볼륨은 "평소엔 작게, 강조할 때만 크게". 파일은 전부 피크 -3dBFS로 맞춰 들어 있으므로 여기 숫자가 그대로 크기 차이가 된다.
 	auto Def = [this](const TCHAR* Id, std::initializer_list<const TCHAR*> Files, float Vol, bool bEmphasis = false, float Jitter = 0.03f)
@@ -62,6 +77,10 @@ void URivenSoundSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Def(TEXT("AxeSwing"), {TEXT("AxeSwing")}, 0.35f, false, 0.05f);
 	Def(TEXT("AxeSlam"), {TEXT("AxeSlam")}, 0.50f);
 	Def(TEXT("BossCharge"), {TEXT("BossChargeA"), TEXT("BossChargeB")}, 0.40f);
+	// 암막난격: 번쩍일 때 천둥(귀 아프지 않게 작게), 어둠 속 으르렁, 내려찍을 때 돌 파편
+	Def(TEXT("Thunder"), {TEXT("ThunderA"), TEXT("ThunderB")}, 0.22f, false, 0.06f);
+	Def(TEXT("BossGrowl"), {TEXT("BossGrowl")}, 0.55f, false, 0.f);
+	Def(TEXT("RockDebris"), {TEXT("RockDebrisA"), TEXT("RockDebrisB"), TEXT("RockDebrisC"), TEXT("RockDebrisD")}, 0.40f, false, 0.05f);
 	// 플레이어가 보스를 칠 때 (평소엔 작게)
 	Def(TEXT("HitArmor"), {TEXT("HitArmor")}, 0.35f, false, 0.06f);
 	Def(TEXT("HitExposed"), {TEXT("HitExposed")}, 0.40f, false, 0.06f);
@@ -193,9 +212,18 @@ void URivenSoundSubsystem::UpdateBeds(double Now)
 	DuckCur = FMath::FInterpConstantTo(DuckCur, DuckTarget, Dt, Rate);
 
 	const float Master = Tune(TEXT("SOUND_MASTER"), 1.f);
+	// 뺄 때는 0.4초, 다시 넣을 때는 바로. 키웠던 음악은 천천히 제 크기로 돌아온다
+	const float GateTarget = RivenMusic::bHold ? 0.f : RivenMusic::Boost;
+	const float GateRate = RivenMusic::bHold ? 2.5f : (GateTarget > RivenMusic::Gate ? 12.f : 1.f);
+	RivenMusic::Gate = FMath::FInterpConstantTo(RivenMusic::Gate, GateTarget, Dt, GateRate);
+	if (RivenMusic::bWasHold && !RivenMusic::bHold && MusicComp && !MusicComp->IsPlaying()) // 그 사이 곡이 끝났으면 다시 튼다
+	{
+		MusicComp->Play();
+	}
+	RivenMusic::bWasHold = RivenMusic::bHold;
 	if (MusicComp)
 	{
-		MusicComp->SetVolumeMultiplier(bMusicOn ? Master * Tune(TEXT("SOUND_MUSIC"), 0.10f) * DuckCur : 0.f);
+		MusicComp->SetVolumeMultiplier(bMusicOn ? Master * Tune(TEXT("SOUND_MUSIC"), 0.10f) * DuckCur * FMath::Max(RivenMusic::Gate, 0.002f) : 0.f);
 	}
 	if (AmbComp)
 	{

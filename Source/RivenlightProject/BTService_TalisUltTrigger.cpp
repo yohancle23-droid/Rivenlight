@@ -6,6 +6,14 @@
 #include "Engine/Engine.h"
 #include "GameFramework/Pawn.h"
 #include "UObject/UnrealType.h"
+#include "HAL/IConsoleManager.h"
+
+// 화면 글씨는 콘솔의 rl.ScreenDebug 1 일 때만 보인다 (기본 꺼짐, 출력 로그에는 남음)
+static bool IsUltHudDebugOn()
+{
+	const IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("rl.ScreenDebug"));
+	return V && V->GetBool();
+}
 
 DEFINE_LOG_CATEGORY_STATIC(LogUltTrigger, Log, All);
 
@@ -63,7 +71,7 @@ void UBTService_TalisUltTrigger::TickNode(UBehaviorTreeComponent& OwnerComp, uin
 			const FString Msg = FString::Printf(TEXT("[UltTrigger] %s에서 변수 %s / %s를 읽지 못함"),
 				*GetNameSafe(Pawn), *HpVariableName.ToString(), *MaxHpVariableName.ToString());
 			UE_LOG(LogUltTrigger, Warning, TEXT("%s"), *Msg);
-			if (bShowDebugMessage && GEngine)
+			if (bShowDebugMessage && IsUltHudDebugOn() && GEngine)
 			{
 				GEngine->AddOnScreenDebugMessage(-1, 8.f, FColor::Red, Msg);
 			}
@@ -76,7 +84,7 @@ void UBTService_TalisUltTrigger::TickNode(UBehaviorTreeComponent& OwnerComp, uin
 	const bool bPending = BB->GetValueAsBool(PendingKeyName);
 
 	// 시험용: 보스 HP 퍼센트와 암막난격 상태를 화면 왼쪽 위에 계속 보여 준다 (촬영 때는 bShowHpLine을 끈다)
-	if (bShowHpLine && GEngine)
+	if (bShowHpLine && IsUltHudDebugOn() && GEngine)
 	{
 		GEngine->AddOnScreenDebugMessage(HpLineKey, 0.35f, FColor::Cyan,
 			FString::Printf(TEXT("보스 HP %.0f%%  |  암막난격 사용 %d/2  |  발동 표시 %s  (발동선 %.0f%% / %.0f%%)"),
@@ -96,7 +104,7 @@ void UBTService_TalisUltTrigger::TickNode(UBehaviorTreeComponent& OwnerComp, uin
 		BB->SetValueAsBool(PendingKeyName, true);
 		const FString Msg = FString::Printf(TEXT("[UltTrigger] 암막난격 발동 표시 ON (HP %.0f%%, 사용 횟수 %d)"), Ratio * 100.f, Count);
 		UE_LOG(LogUltTrigger, Log, TEXT("%s"), *Msg);
-		if (bShowDebugMessage && GEngine)
+		if (bShowDebugMessage && IsUltHudDebugOn() && GEngine)
 		{
 			GEngine->AddOnScreenDebugMessage(-1, 5.f, FColor::Yellow, Msg);
 		}

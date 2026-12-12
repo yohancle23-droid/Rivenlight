@@ -8,6 +8,10 @@
 #include "Kismet/GameplayStatics.h"
 #include "TimerManager.h"
 #include "UObject/UnrealType.h"
+#include "Blueprint/UserWidget.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/ProgressBar.h"
 
 // 화면 디버그 글자 스위치. 콘솔에서 rl.ScreenDebug 1 로 켠다 (기본 꺼짐, 출력 로그에는 항상 남음)
 static bool IsScreenDebugOn()
@@ -71,11 +75,53 @@ void UCharacterDataComponent::TickComponent(float DeltaTime, ELevelTick TickType
 	}
 }
 
+// 체력 바를 표의 MaxHp 기준(가득 = MaxHp)으로 그린다. 블루프린트가 다른 기준으로 그려도 바로 덮어쓴다
+static void SyncHpBar(AActor* Owner, float MaxHp)
+{
+	const FNumericProperty* Prop = Owner && MaxHp > 0.f ? CastField<FNumericProperty>(Owner->GetClass()->FindPropertyByName(TEXT("HP"))) : nullptr;
+	if (!Prop)
+	{
+		return;
+	}
+	static TWeakObjectPtr<UProgressBar> Bar;
+	if (!Bar.IsValid() || Bar->GetWorld() != Owner->GetWorld())
+	{
+		Bar.Reset();
+		TArray<UUserWidget*> Widgets;
+		UWidgetBlueprintLibrary::GetAllWidgetsOfClass(Owner, Widgets, UUserWidget::StaticClass(), false);
+		for (UUserWidget* Widget : Widgets)
+		{
+			if (Widget->GetClass()->GetName().Contains(TEXT("WBP_PlayerHP")) && Widget->WidgetTree)
+			{
+				Widget->WidgetTree->ForEachWidget([](UWidget* Child)
+				{
+					if (!Bar.IsValid())
+					{
+						Bar = Cast<UProgressBar>(Child);
+					}
+				});
+			}
+		}
+	}
+	if (UProgressBar* Found = Bar.Get())
+	{
+		const void* Value = Prop->ContainerPtrToValuePtr<void>(Owner);
+		const double Hp = Prop->IsFloatingPoint() ? Prop->GetFloatingPointPropertyValue(Value) : static_cast<double>(Prop->GetSignedIntPropertyValue(Value));
+		Found->SetPercent(FMath::Clamp(static_cast<float>(Hp) / MaxHp, 0.f, 1.f));
+	}
+}
+
 void UCharacterDataComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
 	ApplyFromTable(true);
+
+	if (UWorld* World = GetWorld())
+	{
+		FTimerHandle BarTimer;
+		World->GetTimerManager().SetTimer(BarTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { SyncHpBar(GetOwner(), LastRow.MaxHp); }), 0.03f, true);
+	}
 
 	if (RefreshIntervalSeconds > 0.f && GetWorld())
 	{
