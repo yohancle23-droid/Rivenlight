@@ -2,6 +2,13 @@
 
 #include "AIController.h"
 #include "BehaviorTree/BehaviorTreeComponent.h"
+#include "BehaviorTree/BlackboardComponent.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimSequence.h"
+#include "Camera/CameraComponent.h"
+#include "Camera/CameraShakeBase.h"
+#include "GameFramework/PlayerController.h"
+#include "PerfectDodgeSubsystem.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/LightComponent.h"
 #include "DashAfterimageComponent.h"
@@ -44,7 +51,143 @@ namespace
 		TWeakObjectPtr<UStaticMeshComponent> Eyes[2];
 		TWeakObjectPtr<UDashAfterimageComponent> Afterimage; // 암막 동안 꺼 두는 잔상/연기 부품
 		TArray<TWeakObjectPtr<UPrimitiveComponent>> NoOverlap; // 숨은 동안 겹침 판정을 꺼 둔 보스 부품
+
+		// ---- 나타난 뒤 급습 연타 ----
+		int32 Strike = 0;
+		float StrikeTime = 0.f;
+		float GapLeft = 0.f;
+		bool bHitDone = false;
+		bool bDashShaken = false;
+		bool bSecondUse = false; // 두 번째 발동(HP 20%)이면 뒤에서 덮친다
+		FVector DashFrom = FVector::ZeroVector;
+		FVector DashTo = FVector::ZeroVector;
+		float FloorZ = 0.f;
+		FVector PlayerAtStart = FVector::ZeroVector; // 빗나간 이유를 로그로 가리기 위한 값
+		TWeakObjectPtr<UAnimInstance> Anim;
+		TEnumAsByte<ERootMotionMode::Type> PrevRootMotion = ERootMotionMode::RootMotionFromMontagesOnly;
+		bool bRootMotionChanged = false;
+		TWeakObjectPtr<UCameraComponent> Camera;
+		float BaseFov = 90.f;
+		// 표(DT_System)에서 읽은 값
+		float StartDist = 900.f;
+		float StopDist = 170.f;
+		float HitRange = 330.f;
+		float HitDamage = 15.f;
+		float ShakeScale = 3.f;
+		float FovDelta = -15.f;
+		float ComboLight = 0.4f;
+		float GapSeconds = 0.3f;
 	};
+
+	// 연타 한 번. 첫 타의 동작은 BP(UltHideEnd)의 몽타주이고, 나머지는 여기서 클립을 바로 재생한다
+	struct FStrike
+	{
+		const TCHAR* Clip;  // nullptr이면 BP가 이미 재생한 몽타주를 쓴다
+		float ClipStart;    // 클립의 몇 초부터
+		float Duration;     // 이 타가 차지하는 시간
+		float HitAt;        // 이 타에서 몇 초에 맞는지
+		float DashStart;    // 돌진 시작/끝
+		float DashEnd;
+		float Angle;        // 첫 발동: 카메라 정면 기준 튀어나오는 방향 (0=정면 멀리, 180=등 뒤)
+		float AngleSecond;  // 두 번째 발동
+	};
+	const FStrike GStrikes[] = {
+		{ nullptr, 0.f, 1.35f, 0.65f, 0.05f, 0.45f, 60.f, 180.f },
+		{ TEXT("/Game/BrutalDoubleAxeSet/Animation/UE5/Combo02.Combo02"), 1.3f, 1.15f, 0.52f, 0.02f, 0.40f, -85.f, 90.f },
+		{ TEXT("/Game/BrutalDoubleAxeSet/Animation/UE5/attack05.attack05"), 0.3f, 1.9f, 1.05f, 0.15f, 0.75f, 20.f, 180.f },
+	};
+	constexpr int32 GStrikeCount = UE_ARRAY_COUNT(GStrikes);
+
+	void PlayShake(APawn* Pawn, float Scale)
+	{
+		APlayerController* PC = UGameplayStatics::GetPlayerController(Pawn, 0);
+		UClass* Shake = LoadClass<UCameraShakeBase>(nullptr, TEXT("/Game/Characters/Enemies/TalisRibbon/CS_PlayerHit.CS_PlayerHit_C"));
+		if (PC && Shake && Scale > 0.f)
+		{
+			PC->ClientStartCameraShake(Shake, Scale);
+		}
+	}
+
+	// 플레이어 BP의 TakeDamage(DamageAmount)를 부른다. 극한 회피 중이면 맞지 않는다
+	bool DamagePlayer(ACharacter* Player, float Damage)
+	{
+		if (!Player || !Player->CanBeDamaged())
+		{
+			return false;
+		}
+		if (const UPerfectDodgeSubsystem* Dodge = Player->GetWorld()->GetSubsystem<UPerfectDodgeSubsystem>())
+		{
+			if (Dodge->IsPerfectDodgeActive())
+			{
+				return false;
+			}
+		}
+		UFunction* Fn = Player->FindFunction(TEXT("TakeDamage"));
+		FDoubleProperty* Param = Fn && Fn->NumParms == 1 ? CastField<FDoubleProperty>(Fn->PropertyLink) : nullptr;
+		if (!Param)
+		{
+			UE_LOG(LogUltBlackout, Warning, TEXT("[UltBlackout] 플레이어 TakeDamage(double)를 찾지 못함"));
+			return false;
+		}
+		TArray<uint8> Buffer;
+		Buffer.SetNumZeroed(Fn->ParmsSize);
+		Param->SetPropertyValue_InContainer(Buffer.GetData(), Damage);
+		Player->ProcessEvent(Fn, Buffer.GetData());
+		return true;
+	}
+
+	// 한 타 시작: 플레이어에게서 먼 곳에 나타나 그 자리에서 곧장 달려든다. 목표는 시작할 때 정하고 따라가지 않는다(걸어서/대시로 피할 수 있게)
+	void StartStrike(FUltBlackoutMemory& Mem, APawn* Pawn, int32 Index)
+	{
+		Mem.Strike = Index;
+		Mem.StrikeTime = 0.f;
+		Mem.GapLeft = 0.f;
+		Mem.bHitDone = false;
+		Mem.bDashShaken = false;
+		const FStrike& S = GStrikes[Index];
+		UWorld* World = Pawn->GetWorld();
+		const APawn* Player = UGameplayStatics::GetPlayerPawn(Pawn, 0);
+		if (!Player)
+		{
+			return;
+		}
+		const APlayerCameraManager* PCM = UGameplayStatics::GetPlayerCameraManager(Pawn, 0);
+		const float CamYaw = PCM ? PCM->GetCameraRotation().Yaw : Player->GetActorRotation().Yaw;
+		const FVector Dir = FRotator(0.f, CamYaw + (Mem.bSecondUse ? S.AngleSecond : S.Angle), 0.f).Vector();
+		const FVector Center = Player->GetActorLocation();
+
+		FVector From = Center + Dir * Mem.StartDist;
+		FHitResult Wall;
+		FCollisionQueryParams Params;
+		Params.AddIgnoredActor(Pawn);
+		Params.AddIgnoredActor(Player);
+		if (World->LineTraceSingleByChannel(Wall, Center, From, ECC_WorldStatic, Params))
+		{
+			From = Wall.Location - Dir * 90.f; // 벽 너머에는 세우지 않는다
+		}
+		From.Z = Mem.FloorZ;
+		FVector To = Center + Dir * Mem.StopDist;
+		To.Z = Mem.FloorZ;
+		Mem.PlayerAtStart = Center;
+		Mem.DashFrom = From;
+		Mem.DashTo = To;
+		Pawn->SetActorLocationAndRotation(From, FRotator(0.f, (-Dir).Rotation().Yaw, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
+		Pawn->SetActorHiddenInGame(false);
+
+		if (S.Clip)
+		{
+			UAnimSequence* Seq = LoadObject<UAnimSequence>(nullptr, S.Clip);
+			if (Seq && Mem.Anim.IsValid())
+			{
+				Mem.Anim->PlaySlotAnimationAsDynamicMontage(Seq, TEXT("DefaultSlot"), 0.06f, 0.15f, 1.f, 1, -1.f, S.ClipStart);
+			}
+			else
+			{
+				UE_LOG(LogUltBlackout, Warning, TEXT("[UltBlackout] %d타 클립을 재생하지 못함"), Index + 1);
+			}
+		}
+		UE_LOG(LogUltBlackout, Log, TEXT("[UltBlackout] %d타 시작, 거리 %.0f"), Index + 1, FVector::Dist2D(From, Center));
+	}
 
 	// 보스 BP에 같은 이름의 커스텀 이벤트(입력 없음)가 있으면 부른다. 숨어 있는 동안의 걷기는 BP에서 만든다
 	void CallBossEvent(APawn* Pawn, const TCHAR* Name)
@@ -234,6 +377,19 @@ EBTNodeResult::Type UBTTask_TalisUltBlackout::ExecuteTask(UBehaviorTreeComponent
 	Mem->StartTime = World->GetTimeSeconds();
 	Mem->NextFlicker = Table(TEXT("ULT_FIRST_FLASH"), FMath::FRandRange(FlickerInterval.X, FlickerInterval.Y)); // 첫 번쩍임은 따로 정한다
 	Mem->bApplied = true;
+	Mem->StartDist = Table(TEXT("ULT_START_DIST"), Mem->StartDist);
+	Mem->StopDist = Table(TEXT("ULT_STOP_DIST"), Mem->StopDist);
+	Mem->HitRange = Table(TEXT("ULT_HIT_RANGE"), Mem->HitRange);
+	Mem->HitDamage = Table(TEXT("ULT_HIT_DAMAGE"), Mem->HitDamage);
+	Mem->ShakeScale = Table(TEXT("ULT_SHAKE_SCALE"), Mem->ShakeScale);
+	Mem->FovDelta = Table(TEXT("ULT_FOV_DELTA"), Mem->FovDelta);
+	Mem->ComboLight = Table(TEXT("ULT_COMBO_LIGHT"), Mem->ComboLight);
+	Mem->GapSeconds = FMath::Max(Table(TEXT("ULT_GAP_SECONDS"), Mem->GapSeconds), 0.05f);
+	Mem->FloorZ = Pawn->GetActorLocation().Z;
+	if (const UBlackboardComponent* BB = OwnerComp.GetBlackboardComponent())
+	{
+		Mem->bSecondUse = BB->GetValueAsInt(TEXT("UltCount")) >= 1;
+	}
 
 	// 좌우 이동의 기준을 잡고, 시작하자마자 한쪽으로 빠진다
 	if (ACharacter* Char = Cast<ACharacter>(Pawn))
@@ -401,18 +557,50 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 
 	if (Mem->Elapsed >= HideSeconds)
 	{
-		// ---- 나타남: 보스가 나타나고 맵 조명이 치솟았다가 서서히 원래대로 풀린다 ----
-		const float U = Mem->Elapsed - HideSeconds;
+		// ---- 나타남: 먼 곳에서 흰 몸으로 튀어나와 3번 덮친다 ----
+		if (!Pawn || !World)
+		{
+			FinishLatentTask(OwnerComp, EBTNodeResult::Succeeded);
+			return;
+		}
 		if (!Mem->bRevealStarted)
 		{
 			Mem->bRevealStarted = true;
-			CallBossEvent(Pawn, TEXT("UltHideEnd"));
-			SetBossHittable(*Mem, Pawn, true);
-			if (Pawn)
+			ACharacter* Char = Cast<ACharacter>(Pawn);
+			Mem->Anim = Char && Char->GetMesh() ? Char->GetMesh()->GetAnimInstance() : nullptr;
+			if (UAnimInstance* Anim = Mem->Anim.Get())
 			{
-				Pawn->SetActorHiddenInGame(false);
+				// 이동은 코드가 한다. 동작에 들어 있는 전진은 버린다
+				Mem->PrevRootMotion = Anim->RootMotionMode;
+				Anim->SetRootMotionMode(ERootMotionMode::IgnoreRootMotion);
+				Mem->bRootMotionChanged = true;
 			}
-			// 보스 빛은 여기서 지우지 않는다: 아래에서 달려드는 동안 몸을 하얗게 밝히고, Restore에서 지운다
+			if (const APawn* Player = UGameplayStatics::GetPlayerPawn(Pawn, 0))
+			{
+				if (UCameraComponent* Cam = Player->FindComponentByClass<UCameraComponent>())
+				{
+					Mem->Camera = Cam;
+					Mem->BaseFov = Cam->FieldOfView;
+				}
+			}
+			CallBossEvent(Pawn, TEXT("UltHideEnd")); // 걷기를 멈추고 첫 타 몽타주를 재생한다
+			SetBossHittable(*Mem, Pawn, true);
+			// 안광 띠는 어둠 속에서만 쓴다. 남겨 두면 순간이동한 거리만큼 긴 선이 그어진다 (눈 자체는 남긴다)
+			for (const TWeakObjectPtr<UStaticMeshComponent>& Eye : Mem->Eyes)
+			{
+				if (Eye.IsValid())
+				{
+					TArray<USceneComponent*> Children;
+					Eye->GetChildrenComponents(false, Children);
+					for (USceneComponent* Child : Children)
+					{
+						if (UNiagaraComponent* Trail = Cast<UNiagaraComponent>(Child))
+						{
+							Trail->DestroyComponent();
+						}
+					}
+				}
+			}
 			if (UNiagaraComponent* Streak = Mem->StreakComp.Get())
 			{
 				Streak->DestroyComponent();
@@ -421,49 +609,100 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 			{
 				Cloud->DestroyComponent();
 			}
-			// 휙 나타나는 순간 한 번 터지는 FX
-			if (World && Pawn && !RevealBurstFx.IsNull())
+			if (APlayerCameraManager* PCM = UGameplayStatics::GetPlayerCameraManager(World, 0))
 			{
-				if (UParticleSystem* Burst = RevealBurstFx.LoadSynchronous())
-				{
-					UGameplayStatics::SpawnEmitterAtLocation(World, Burst, Pawn->GetActorLocation() + FVector(0.f, 0.f, FxHeightCm),
-						FRotator::ZeroRotator, FVector(RevealBurstScale), true);
-				}
+				PCM->StartCameraFade(DarkAlpha, 0.f, 0.12f, FLinearColor::Black, false, false);
 			}
-			if (World && RevealFlashAlpha > 0.f)
+			StartStrike(*Mem, Pawn, 0);
+		}
+
+		if (Mem->GapLeft > 0.f)
+		{
+			// 타 사이: 잠깐 어두워졌다가 다른 방향에서 다시 나온다
+			Mem->GapLeft -= DeltaSeconds;
+			if (Mem->GapLeft <= 0.f)
 			{
 				if (APlayerCameraManager* PCM = UGameplayStatics::GetPlayerCameraManager(World, 0))
 				{
-					PCM->StartCameraFade(RevealFlashAlpha, 0.f, RevealSeconds, RevealFlashColor, false, false);
+					PCM->StartCameraFade(0.75f, 0.f, 0.1f, FLinearColor::Black, false, false);
 				}
+				StartStrike(*Mem, Pawn, Mem->Strike + 1);
+			}
+			return;
+		}
+
+		const FStrike& S = GStrikes[Mem->Strike];
+		Mem->StrikeTime += DeltaSeconds;
+		const float T = Mem->StrikeTime;
+		const bool bLast = Mem->Strike >= GStrikeCount - 1;
+		APawn* Player = UGameplayStatics::GetPlayerPawn(Pawn, 0);
+
+		// 돌진: 처음에는 느리고 끝에서 확 빨라진다
+		if (T >= S.DashStart && T <= S.DashEnd + DeltaSeconds)
+		{
+			const float A = FMath::Clamp((T - S.DashStart) / (S.DashEnd - S.DashStart), 0.f, 1.f);
+			Pawn->SetActorLocation(FMath::Lerp(Mem->DashFrom, Mem->DashTo, FMath::Pow(A, 1.7f)), false, nullptr, ETeleportType::TeleportPhysics);
+			Pawn->SetActorRotation(FRotator(0.f, (Mem->DashTo - Mem->DashFrom).Rotation().Yaw, 0.f));
+			if (!Mem->bDashShaken)
+			{
+				Mem->bDashShaken = true;
+				PlayShake(Pawn, Mem->ShakeScale * 0.4f);
 			}
 		}
-		const float Rise = FMath::Min(FloodRiseSeconds, RevealSeconds * 0.8f);
-		float Scale;
-		if (U < Rise)
+
+		if (!Mem->bHitDone && T >= S.HitAt)
 		{
-			Scale = FMath::Lerp(WorldLightScale, FloodPeak, FMath::Clamp(U / Rise, 0.f, 1.f));
+			Mem->bHitDone = true;
+			PlayShake(Pawn, Mem->ShakeScale);
+			const float Dist = Player ? FVector::Dist2D(Player->GetActorLocation(), Pawn->GetActorLocation()) : -1.f;
+			const bool bHit = Player && Dist <= Mem->HitRange && DamagePlayer(Cast<ACharacter>(Player), Mem->HitDamage);
+			UE_LOG(LogUltBlackout, Log, TEXT("[UltBlackout] %d타 %s (거리 %.0f)"), Mem->Strike + 1, bHit ? TEXT("맞음") : TEXT("빗나감"), Dist);
+			if (!bHit && Player)
+			{
+				UE_LOG(LogUltBlackout, Log, TEXT("[UltBlackout]   플레이어가 움직인 거리 %.0f, 보스가 목표에서 벗어난 거리 %.0f"),
+					FVector::Dist2D(Player->GetActorLocation(), Mem->PlayerAtStart), FVector::Dist2D(Pawn->GetActorLocation(), Mem->DashTo));
+			}
 		}
-		else
+
+		// 맵 조명: 나타나는 순간 치솟았다가 연타 동안은 어둡게 유지하고, 마지막 타 뒤에 원래대로
+		const float Tail = bLast ? FMath::Max(T - S.Duration, 0.f) : 0.f;
+		float Scale = Mem->ComboLight;
+		if (Mem->Strike == 0 && T < 0.45f)
 		{
-			const float A = FMath::Clamp((U - Rise) / FMath::Max(RevealSeconds - Rise, KINDA_SMALL_NUMBER), 0.f, 1.f);
-			Scale = FMath::Lerp(FloodPeak, 1.f, FMath::Square(A)); // 하얗게 오래 남았다가 끝에서 풀림
+			Scale = T < 0.12f ? FMath::Lerp(WorldLightScale, FloodPeak, T / 0.12f) : FMath::Lerp(FloodPeak, Mem->ComboLight, (T - 0.12f) / 0.33f);
+		}
+		if (Tail > 0.f)
+		{
+			Scale = FMath::Lerp(Mem->ComboLight, 1.f, FMath::Clamp(Tail / RevealSeconds, 0.f, 1.f));
 		}
 		ApplyWorldLightScale(Scale);
 
-		// 달려드는 몸체: 최대 밝기를 잠깐 유지하다가 남은 시간 동안 풀린다
+		// 흰 몸: 타가 시작될 때 가장 밝고 30%까지 잦아든다
 		if (UPointLightComponent* PL = Mem->BossLight.Get())
 		{
-			if (Pawn)
-			{
-				PlaceFlashLight(PL, Pawn, FlashLightForwardCm, FlashLightHeightCm);
-			}
-			const float Hold = FMath::Min(RevealLightHoldSeconds, RevealSeconds * 0.9f);
-			const float Fall = FMath::Clamp((U - Hold) / FMath::Max(RevealSeconds - Hold, KINDA_SMALL_NUMBER), 0.f, 1.f);
-			PL->SetIntensity(RevealLightIntensity * (1.f - FMath::Square(Fall)));
+			PlaceFlashLight(PL, Pawn, FlashLightForwardCm, FlashLightHeightCm);
+			const float Fall = FMath::Clamp((T - RevealLightHoldSeconds) / FMath::Max(S.Duration - RevealLightHoldSeconds, 0.1f), 0.f, 1.f);
+			const float Fade = 1.f - FMath::Clamp(Tail / RevealSeconds, 0.f, 1.f);
+			PL->SetIntensity(RevealLightIntensity * FMath::Lerp(1.f, 0.3f, Fall) * Fade);
 		}
 
-		if (U >= RevealSeconds)
+		// 시야각을 좁혀 당겨 보이게 하고, 마지막에 되돌린다
+		if (UCameraComponent* Cam = Mem->Camera.Get())
+		{
+			const float Target = Tail > 0.f ? Mem->BaseFov : Mem->BaseFov + Mem->FovDelta;
+			Cam->SetFieldOfView(FMath::FInterpTo(Cam->FieldOfView, Target, DeltaSeconds, Tail > 0.f ? 6.f : 12.f));
+		}
+
+		if (!bLast && T >= S.Duration)
+		{
+			Mem->GapLeft = Mem->GapSeconds;
+			Pawn->SetActorHiddenInGame(true);
+			if (APlayerCameraManager* PCM = UGameplayStatics::GetPlayerCameraManager(World, 0))
+			{
+				PCM->StartCameraFade(0.f, 0.75f, Mem->GapSeconds * 0.6f, FLinearColor::Black, false, true);
+			}
+		}
+		else if (bLast && Tail >= RevealSeconds)
 		{
 			FinishLatentTask(OwnerComp, EBTNodeResult::Succeeded);
 		}
@@ -557,6 +796,26 @@ void UBTTask_TalisUltBlackout::Restore(UBehaviorTreeComponent& OwnerComp, uint8*
 	{
 		const AAIController* Owner = OwnerComp.GetAIOwner();
 		CallBossEvent(Owner ? Owner->GetPawn() : nullptr, TEXT("UltHideEnd")); // 중간에 끊겨도 걷기는 멈춘다
+		const ACharacter* Char = Owner ? Cast<ACharacter>(Owner->GetPawn()) : nullptr;
+		if (UAnimInstance* Anim = Char && Char->GetMesh() ? Char->GetMesh()->GetAnimInstance() : nullptr)
+		{
+			Anim->Montage_Stop(0.1f); // UltHideEnd가 틀어 버린 첫 타 몽타주를 끈다
+		}
+	}
+	if (UAnimInstance* Anim = Mem->Anim.Get())
+	{
+		if (Mem->bRootMotionChanged)
+		{
+			Anim->SetRootMotionMode(Mem->PrevRootMotion);
+		}
+		if (FCString::Strcmp(Why, TEXT("정상 종료")) != 0)
+		{
+			Anim->Montage_Stop(0.2f);
+		}
+	}
+	if (UCameraComponent* Cam = Mem->Camera.Get())
+	{
+		Cam->SetFieldOfView(Mem->BaseFov);
 	}
 	if (AActor* Eyes = Mem->EyeActor.Get())
 	{
