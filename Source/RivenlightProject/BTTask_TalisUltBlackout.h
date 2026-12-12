@@ -5,6 +5,7 @@
 #include "BTTask_TalisUltBlackout.generated.h"
 
 class UNiagaraSystem;
+class UParticleSystem;
 
 // 암막난격의 "암막(은신)" 구간 (T-49b, FX는 T-49f 1차).
 // 화면을 어둡게 하고 HideSeconds만큼 기다린 뒤, 반드시 원래대로 돌려 놓고 성공으로 끝난다.
@@ -25,7 +26,7 @@ public:
 
 	// 숨어 있는 시간 (초). 기획서의 "암막 후 3초에 돌격"
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult", meta = (ClampMin = "0.1"))
-	float HideSeconds = 3.f;
+	float HideSeconds = 4.f;
 
 	// 화면이 어두워지는 정도 (0~1, 1이면 완전히 까맣다)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult", meta = (ClampMin = "0.0", ClampMax = "1.0"))
@@ -67,16 +68,16 @@ public:
 
 	// 깜빡일 때 화면이 얼마나 밝아지는지 (1이면 어두워짐이 거의 사라짐)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float FlickerStrength = 0.65f;
+	float FlickerStrength = 0.25f;
 
 	// ---- 나타남 (빛이 쏟아지며 풀림) ----
 	// 숨은 구간이 끝난 뒤 이어지는 시간 (초). 보스가 나타나고 맵 조명이 치솟았다가 서서히 원래대로 풀린다
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Reveal", meta = (ClampMin = "0.2"))
-	float RevealSeconds = 1.0f;
+	float RevealSeconds = 1.6f;
 
 	// 치솟는 조명 밝기 (원래 밝기의 몇 배). 높일수록 하얗게 날아간다
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Reveal", meta = (ClampMin = "1.0"))
-	float FloodPeak = 3.0f;
+	float FloodPeak = 4.0f;
 
 	// 조명이 치솟는 데 걸리는 시간 (초)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Reveal", meta = (ClampMin = "0.05"))
@@ -84,7 +85,11 @@ public:
 
 	// 나타날 때 화면에 얹는 흰 안개막 정도 (0이면 끔). 번짐을 더한다
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Reveal", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float RevealFlashAlpha = 0.3f;
+	float RevealFlashAlpha = 0.55f;
+
+	// 나타날 때 화면을 덮는 빛의 색 (카잔 레퍼런스: 분홍빛이 도는 따뜻한 흰색)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|Reveal")
+	FLinearColor RevealFlashColor = FLinearColor(1.f, 0.88f, 0.85f);
 
 	// 보스 몸에 붙이는 빛줄기 FX (비어 있으면 안 붙임)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX")
@@ -97,6 +102,30 @@ public:
 	// 번개가 떨어지는 반경 (cm)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX", meta = (ClampMin = "0.0"))
 	float BoltRadius = 350.f;
+
+	// ---- 받은 에셋(Cascade 파티클) 연결 (2026-12-12) ----
+	// 숨어 있는 동안 보스 위치에 계속 붙어 있는 연기 (비어 있으면 안 함)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX Cascade")
+	TSoftObjectPtr<UParticleSystem> HideCloudFx;
+
+	// 빛이 껌뻑일 때마다 보스 위치에서 한 번 터지는 FX (연기 + 푸른 빛 + 불티 + 작은 번개)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX Cascade")
+	TSoftObjectPtr<UParticleSystem> FlickerBurstFx;
+
+	// 휙 나타나는 순간 한 번 터지는 FX
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX Cascade")
+	TSoftObjectPtr<UParticleSystem> RevealBurstFx;
+
+	// FX 크기 배율 (껌뻑일 때 / 나타날 때)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX Cascade", meta = (ClampMin = "0.1"))
+	float FlickerBurstScale = 1.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX Cascade", meta = (ClampMin = "0.1"))
+	float RevealBurstScale = 2.5f;
+
+	// 보스 위치에서 FX를 띄우는 높이 (cm). 몸통 가운데쯤
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ult|FX Cascade")
+	float FxHeightCm = 100.f;
 
 protected:
 	virtual EBTNodeResult::Type ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory) override;

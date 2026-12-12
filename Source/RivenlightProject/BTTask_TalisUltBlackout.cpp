@@ -14,6 +14,8 @@
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
+#include "Particles/ParticleSystem.h"
+#include "Particles/ParticleSystemComponent.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUltBlackout, Log, All);
 
@@ -29,6 +31,7 @@ namespace
 		bool bRevealStarted = false;
 		TWeakObjectPtr<UNiagaraComponent> StreakComp;
 		TWeakObjectPtr<UPointLightComponent> BossLight;
+		TWeakObjectPtr<UParticleSystemComponent> HideCloud;
 	};
 
 	constexpr float FlickerDuration = 0.2f;
@@ -90,8 +93,9 @@ UBTTask_TalisUltBlackout::UBTTask_TalisUltBlackout()
 	bNotifyTick = true;
 	bNotifyTaskFinished = true;
 
-	// 번개, 섬광, 고리는 에셋 없이 DamageFloaterSubsystem이 코드로 그린다.
-	// StreakFx / BoltFx는 따로 나이아가라 에셋을 쓰고 싶을 때만 BT 노드의 디테일에서 지정한다 (기본은 비어 있음)
+	// 코드로 그린 번개/섬광/고리는 쓰지 않는다 (사용자가 별로라고 함).
+	// 연기 FX는 사용자가 원하지 않아서 기본값은 전부 비어 있다 (HideCloudFx / FlickerBurstFx / RevealBurstFx).
+	// 휙 나타날 때는 연기가 아니라 화면이 빛으로 하얗게 쏟아지는 연출 (카잔 레퍼런스)
 }
 
 uint16 UBTTask_TalisUltBlackout::GetInstanceMemorySize() const
@@ -165,6 +169,21 @@ EBTNodeResult::Type UBTTask_TalisUltBlackout::ExecuteTask(UBehaviorTreeComponent
 		}
 	}
 
+	// 숨어 있는 동안 보스 위치에 붙어 있는 연기 (지정했을 때만)
+	if (!HideCloudFx.IsNull())
+	{
+		if (UParticleSystem* Cloud = HideCloudFx.LoadSynchronous())
+		{
+			Mem->HideCloud = UGameplayStatics::SpawnEmitterAttached(
+				Cloud, Pawn->GetRootComponent(), NAME_None, FVector(0.f, 0.f, FxHeightCm), FRotator::ZeroRotator,
+				EAttachLocation::KeepRelativeOffset, true);
+		}
+		else
+		{
+			UE_LOG(LogUltBlackout, Warning, TEXT("HideCloudFx를 불러오지 못함: %s"), *HideCloudFx.ToString());
+		}
+	}
+
 	const FString Msg = FString::Printf(TEXT("[UltBlackout] 암막 시작 (%.1f초 예정, 조명 %d개)"), HideSeconds, GSavedLights.Num());
 	UE_LOG(LogUltBlackout, Log, TEXT("%s t=%.2f"), *Msg, Mem->StartTime);
 	if (bShowDebugMessage && GEngine)
@@ -204,11 +223,24 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 			{
 				Streak->DestroyComponent();
 			}
+			if (UParticleSystemComponent* Cloud = Mem->HideCloud.Get())
+			{
+				Cloud->DestroyComponent();
+			}
+			// 휙 나타나는 순간 한 번 터지는 FX
+			if (World && Pawn && !RevealBurstFx.IsNull())
+			{
+				if (UParticleSystem* Burst = RevealBurstFx.LoadSynchronous())
+				{
+					UGameplayStatics::SpawnEmitterAtLocation(World, Burst, Pawn->GetActorLocation() + FVector(0.f, 0.f, FxHeightCm),
+						FRotator::ZeroRotator, FVector(RevealBurstScale), true);
+				}
+			}
 			if (World && RevealFlashAlpha > 0.f)
 			{
 				if (APlayerCameraManager* PCM = UGameplayStatics::GetPlayerCameraManager(World, 0))
 				{
-					PCM->StartCameraFade(RevealFlashAlpha, 0.f, RevealSeconds, FLinearColor(0.95f, 0.97f, 1.f), false, false);
+					PCM->StartCameraFade(RevealFlashAlpha, 0.f, RevealSeconds, RevealFlashColor, false, false);
 				}
 			}
 		}
@@ -221,7 +253,7 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 		else
 		{
 			const float A = FMath::Clamp((U - Rise) / FMath::Max(RevealSeconds - Rise, KINDA_SMALL_NUMBER), 0.f, 1.f);
-			Scale = FMath::Lerp(FloodPeak, 1.f, 1.f - FMath::Square(1.f - A)); // 처음엔 빨리, 끝에서 천천히 풀림
+			Scale = FMath::Lerp(FloodPeak, 1.f, FMath::Square(A)); // 하얗게 오래 남았다가 끝에서 풀림
 		}
 		ApplyWorldLightScale(Scale);
 
@@ -236,6 +268,20 @@ void UBTTask_TalisUltBlackout::TickTask(UBehaviorTreeComponent& OwnerComp, uint8
 	{
 		Mem->NextFlicker = Mem->Elapsed + FMath::FRandRange(FlickerInterval.X, FlickerInterval.Y);
 		Mem->FlickerRemain = FlickerDuration;
+
+		// 껌뻑일 때마다 보스 위치에서 한 번 터지는 FX
+		if (!FlickerBurstFx.IsNull())
+		{
+			if (UParticleSystem* Burst = FlickerBurstFx.LoadSynchronous())
+			{
+				UGameplayStatics::SpawnEmitterAtLocation(World, Burst, Pawn->GetActorLocation() + FVector(0.f, 0.f, FxHeightCm),
+					FRotator::ZeroRotator, FVector(FlickerBurstScale), true);
+			}
+			else
+			{
+				UE_LOG(LogUltBlackout, Warning, TEXT("FlickerBurstFx를 불러오지 못함: %s"), *FlickerBurstFx.ToString());
+			}
+		}
 
 		// 번개 FX는 에셋(BoltFx)을 지정했을 때만 소환한다. 지정이 없으면 조명 깜빡임만 일어난다
 		if (!BoltFx.IsNull())
@@ -293,6 +339,10 @@ void UBTTask_TalisUltBlackout::Restore(UBehaviorTreeComponent& OwnerComp, uint8*
 	{
 		PL->DestroyComponent();
 	}
+	if (UParticleSystemComponent* Cloud = Mem->HideCloud.Get())
+	{
+		Cloud->DestroyComponent();
+	}
 
 	const AAIController* AI = OwnerComp.GetAIOwner();
 	APawn* Pawn = AI ? AI->GetPawn() : nullptr;
@@ -307,9 +357,9 @@ void UBTTask_TalisUltBlackout::Restore(UBehaviorTreeComponent& OwnerComp, uint8*
 		if (APlayerCameraManager* PCM = UGameplayStatics::GetPlayerCameraManager(World, 0))
 		{
 			const bool bNormal = (FCString::Strcmp(Why, TEXT("정상 종료")) == 0);
-			if (bNormal && RevealFlashAlpha > 0.f)
+			if (bNormal)
 			{
-				PCM->StartCameraFade(RevealFlashAlpha, 0.f, FadeOutSeconds + 0.2f, FLinearColor::White, false, false);
+				// 정상 종료: 나타남 구간에서 이미 흰 빛이 풀렸으므로 여기서 다시 번쩍이지 않는다
 			}
 			else if (DarkAlpha > 0.f)
 			{

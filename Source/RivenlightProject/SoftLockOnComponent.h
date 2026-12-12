@@ -86,9 +86,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lock On Camera")
 	float CameraLockOnRadiusCm = 0.f;
 
-	// 카메라가 대상을 따라가는 빠르기. 클수록 딱 붙는다 (4 = 명조처럼 한 박자 늦게 따라옴, 시험으로 정함)
+	// 카메라가 대상을 따라가는 빠르기. 클수록 딱 붙는다 (4 = 명조처럼 한 박자 늦게 따라옴, 영상에서 렉처럼 보여 6으로 올림 2026-12-12)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lock On Camera")
-	float CameraInterpSpeed = 4.f;
+	float CameraInterpSpeed = 6.f;
 
 	// 카메라가 겨누는 높이 (대상 중심 기준 cm). 음수 = 발 쪽을 겨눠서 카메라가 위에서 내려다본다
 	// (보스가 크고 가까우면 중심을 겨눌 때 카메라가 아래로 깔려 하늘을 보게 됨)
