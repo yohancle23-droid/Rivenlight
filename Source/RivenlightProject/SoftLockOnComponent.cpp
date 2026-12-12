@@ -15,6 +15,7 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "InputAction.h"
+#include "TableValueLibrary.h"
 
 // 화면 디버그 글자 스위치. 콘솔에서 rl.ScreenDebug 1 로 켠다 (기본 꺼짐, 출력 로그에는 항상 남음)
 static bool IsScreenDebugOn()
@@ -23,6 +24,20 @@ static bool IsScreenDebugOn()
 	return V && V->GetBool();
 }
 
+
+// 자주 바꾸는 락온 수치는 DT_System의 LOCKON_ 줄에서 읽는다 (몬스터 제작 스튜디오에서 수정). 줄이 없으면 부품의 값을 쓴다
+static void LoadLockOnTuning(USoftLockOnComponent& C)
+{
+	auto Table = [](const TCHAR* Row, float Current) { return UTableValueLibrary::GetTuning(FName(Row), Current); };
+	C.LockOnRadiusCm = Table(TEXT("LOCKON_RADIUS"), C.LockOnRadiusCm);
+	C.TurnSpeedDegPerSec = Table(TEXT("LOCKON_TURN_SPEED"), C.TurnSpeedDegPerSec);
+	C.CameraInterpSpeed = Table(TEXT("LOCKON_CAMERA_SPEED"), C.CameraInterpSpeed);
+	C.LookAtHeightCm = Table(TEXT("LOCKON_LOOK_HEIGHT"), C.LookAtHeightCm);
+	C.MinPitchDeg = Table(TEXT("LOCKON_MIN_PITCH"), C.MinPitchDeg);
+	C.MaxPitchDeg = Table(TEXT("LOCKON_MAX_PITCH"), C.MaxPitchDeg);
+	C.MarkerHeightCm = Table(TEXT("LOCKON_MARKER_HEIGHT"), C.MarkerHeightCm);
+	C.MarkerRadiusAt10m = Table(TEXT("LOCKON_MARKER_RADIUS"), C.MarkerRadiusAt10m);
+}
 
 USoftLockOnComponent::USoftLockOnComponent()
 {
@@ -194,6 +209,7 @@ bool USoftLockOnComponent::FaceTarget()
 	{
 		return false;
 	}
+	LoadLockOnTuning(*this);
 	AActor* Target = LockedTarget.IsValid() ? LockedTarget.Get() : FindTarget();
 	return StartTurn(Target, TEXT("공격"));
 }
@@ -315,6 +331,7 @@ void USoftLockOnComponent::ToggleLockOn()
 		SetLockedTarget(nullptr, TEXT("키로 해제"));
 		return;
 	}
+	LoadLockOnTuning(*this); // 락온을 켤 때마다 다시 읽는다 (플레이 중에 고쳐도 바로 반영)
 	AActor* Target = FindNearestWithin(CameraLockOnRadiusCm);
 	if (!Target)
 	{
@@ -378,6 +395,12 @@ void USoftLockOnComponent::TickLockOn(float DeltaTime)
 	if (BreakDistanceCm > 0.f && FVector::Dist2D(Owner->GetActorLocation(), Target->GetActorLocation()) > BreakDistanceCm)
 	{
 		SetLockedTarget(nullptr, TEXT("멀어짐"));
+		return;
+	}
+
+	// 대상이 숨어 있으면(암막난격) 카메라도 따라가지 않고 조준점도 그리지 않는다: 위치를 알려 주게 된다
+	if (Target->IsHidden())
+	{
 		return;
 	}
 

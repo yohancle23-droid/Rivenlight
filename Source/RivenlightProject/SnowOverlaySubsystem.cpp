@@ -11,7 +11,7 @@
 DEFINE_LOG_CATEGORY_STATIC(LogSnow, Log, All);
 
 static TAutoConsoleVariable<int32> CVarRivenSnow(
-	TEXT("riven.Snow"), 1,
+	TEXT("riven.Snow"), 0,
 	TEXT("눈 내리기: 0 = 끔, 1 = 유적 맵(이름에 Ruins)만, 2 = 모든 맵"),
 	ECVF_Default);
 
